@@ -178,10 +178,17 @@ async function iniciar() {
 
   $('#btn-entrar').onclick = () => entrarComCodigo($('#codigo').value);
   $('#codigo').onkeydown = (e) => { if (e.key === 'Enter') entrarComCodigo($('#codigo').value); };
-  $('#btn-criar').onclick = criarRapida;
-  $('#btn-nova-fixa').onclick = () => { $('#form-fixa').hidden = false; $('#fixa-nome').focus(); };
-  $('#btn-cancelar-fixa').onclick = () => { $('#form-fixa').hidden = true; };
-  $('#form-fixa').onsubmit = (e) => { e.preventDefault(); criarFixa(); };
+  const tipoSala = () => document.querySelector('input[name="tipo-sala"]:checked')?.value || 'temp';
+  const mostrarTipo = () => {
+    const fixa = tipoSala() === 'fixa';
+    $('#campo-codigo').hidden = !fixa;
+    $('#dica-tipo').textContent = fixa
+      ? 'Permanente: código que não muda e continua existindo mesmo vazia. Fica salva neste PC.'
+      : 'Temporária: some alguns minutos depois que todo mundo sai.';
+  };
+  document.querySelectorAll('input[name="tipo-sala"]').forEach((r) => { r.onchange = mostrarTipo; });
+  mostrarTipo();
+  $('#form-fixa').onsubmit = (e) => { e.preventDefault(); if (tipoSala() === 'fixa') criarFixa(); else criarRapida(); };
 
   $('#previa-cheia').onclick = () => telaCheia($('#minha-previa'));
   $('#btn-copiar').onclick =() => copiar($('#sala-codigo').textContent, 'Código copiado. Mande para os amigos!');
@@ -363,7 +370,8 @@ async function garantirHospedagem() {
 async function criarRapida() {
   if (!pegarNome()) return;
   const aberto = await garantirHospedagem();
-  const r = await api('sala', { permanente: false });
+  const r = await api('sala', { nome: $('#fixa-nome').value, permanente: false });
+  $('#fixa-nome').value = '';
   if (r.erro) { $('#aviso-inicio').textContent = r.erro; return; }
   await atualizarInicio();
   abrirSala({ codigo: r.codigo, nome: r.nome, permanente: false, anfitriao: true, url: `${estadoApp.local}?sala=${r.codigo}` });
@@ -373,7 +381,7 @@ async function criarRapida() {
 async function criarFixa() {
   const r = await api('sala', { nome: $('#fixa-nome').value, codigo: $('#fixa-codigo').value, permanente: true });
   if (r.erro) { $('#aviso-inicio').textContent = r.erro; return; }
-  $('#form-fixa').hidden = true; $('#fixa-nome').value = ''; $('#fixa-codigo').value = '';
+  $('#fixa-nome').value = ''; $('#fixa-codigo').value = '';
   $('#aviso-inicio').textContent = '';
   toast(`Sala fixa “${r.nome}” criada (código ${r.codigo}). Ela fica salva mesmo vazia.`, 6000);
   atualizarInicio();
@@ -1078,7 +1086,12 @@ async function telaCheia(alvo) {
   const atual = document.fullscreenElement;
   try {
     if (atual === alvo) { await document.exitFullscreen(); return; }
-    if (atual) await document.exitFullscreen();   // troca de uma tela para outra
+    if (atual) {
+      // troca de uma tela para outra: espera a janela terminar de sair da tela cheia
+      // antes de pedir a próxima, senão ela entende que ainda está cheia e não entra
+      await document.exitFullscreen();
+      await new Promise((r) => setTimeout(r, 400));
+    }
     await alvo.requestFullscreen({ navigationUI: 'hide' });
   } catch (e) {
     if (document.fullscreenElement !== alvo) toast('Não consegui mudar a tela cheia: ' + e.message);

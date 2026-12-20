@@ -277,3 +277,10 @@ body.em-tela-cheia .aviso-atualizacao { display: none; }
 .minha-previa .previa-cheia { position: absolute; top: 6px; right: 8px; z-index: 1; background: rgba(7,8,10,.7); }
 .minha-previa:fullscreen { width: 100vw; height: 100vh; margin: 0; border-radius: 0; border: 0; display: flex; align-items: center; justify-content: center; }
 .minha-previa:fullscreen video { width: 100%; height: 100%; max-height: none; }
+
+/* escolha do tipo de sala (temporária ou permanente) */
+.escolha-tipo { display: flex; gap: 8px; margin-bottom: 8px; }
+.escolha-tipo .opcao { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--graphite, #2a2d33); cursor: pointer; color: var(--ash); }
+.escolha-tipo .opcao:has(input:checked) { border-color: var(--accent, #7aa2ff); color: var(--paper, #fff); }
+.escolha-tipo .opcao input { accent-color: var(--accent, #7aa2ff); }

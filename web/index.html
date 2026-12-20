@@ -60,16 +60,15 @@
       <!-- criar -->
       <section class="cartao">
         <h2 class="olho">Criar sala</h2>
-        <div class="linha-botoes">
-          <button id="btn-criar" class="primario"><i data-i="plus"></i> Sala rápida</button>
-          <button id="btn-nova-fixa" class="fantasma"><i data-i="pin"></i> Nova sala fixa</button>
-        </div>
-        <p class="dica">A sala rápida some alguns minutos depois que todo mundo sai. A sala fixa tem código
-          que não muda e continua existindo mesmo vazia (fica salva neste PC).</p>
-        <form id="form-fixa" class="form-fixa" hidden>
+        <form id="form-fixa" class="form-fixa">
+          <div class="escolha-tipo" role="radiogroup" aria-label="Tipo de sala">
+            <label class="opcao"><input type="radio" name="tipo-sala" value="temp" checked> Temporária</label>
+            <label class="opcao"><input type="radio" name="tipo-sala" value="fixa"> Permanente</label>
+          </div>
+          <p id="dica-tipo" class="dica"></p>
           <label class="campo">Nome da sala <input id="fixa-nome" maxlength="40" placeholder="ex.: Turma do PoE"></label>
-          <label class="campo">Código (opcional) <input id="fixa-codigo" class="mono" maxlength="12" placeholder="sorteado" autocomplete="off" spellcheck="false"></label>
-          <div class="linha-botoes"><button class="primario" type="submit">Criar sala fixa</button><button type="button" id="btn-cancelar-fixa" class="fantasma">Cancelar</button></div>
+          <label id="campo-codigo" class="campo" hidden>Código (opcional) <input id="fixa-codigo" class="mono" maxlength="12" placeholder="sorteado" autocomplete="off" spellcheck="false"></label>
+          <div class="linha-botoes"><button class="primario" type="submit"><i data-i="plus"></i> Criar sala</button></div>
         </form>
       </section>
 
