@@ -183,7 +183,8 @@ async function iniciar() {
   $('#btn-cancelar-fixa').onclick = () => { $('#form-fixa').hidden = true; };
   $('#form-fixa').onsubmit = (e) => { e.preventDefault(); criarFixa(); };
 
-  $('#btn-copiar').onclick = () => copiar($('#sala-codigo').textContent, 'Código copiado. Mande para os amigos!');
+  $('#previa-cheia').onclick = () => telaCheia($('#minha-previa'));
+  $('#btn-copiar').onclick =() => copiar($('#sala-codigo').textContent, 'Código copiado. Mande para os amigos!');
   $('#btn-sair').onclick = sairDaSala;
   $('#btn-compartilhar').onclick = compartilharTela;
   $('#btn-musica').onclick = tocarMusica;
