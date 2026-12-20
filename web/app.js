@@ -840,6 +840,7 @@ function pararEnvio(sid, avisar = true) {
   e.stream.getTracks().forEach((t) => t.stop());
   try { e.destino.disconnect(); } catch {}
   envios.delete(sid);
+  atualizarPrevia();
   if (avisar) { renderMeus(); enviarEstado(); renderPessoas(); }
 }
 
@@ -913,10 +914,21 @@ async function ocultarMeu(e, ocultar) {
   toast(ocultar ? `“${e.rotulo}” está oculta: a sala vê um aviso no lugar da imagem.` : `“${e.rotulo}” voltou a aparecer para a sala.`);
 }
 
+// prévia da própria tela: a pessoa vê o que está enviando (só para ela, não vai para a sala)
+function atualizarPrevia() {
+  const previa = $('#minha-previa'), v = previa.querySelector('video');
+  const e = [...envios.values()].find((x) => x.video);
+  if (!e) { previa.hidden = true; v.srcObject = null; atualizarVazio(); return; }
+  if (!v.srcObject || v.srcObject.getVideoTracks()[0] !== e.video) v.srcObject = new MediaStream([e.video]);
+  previa.hidden = false;
+  atualizarVazio();
+}
+
 function renderMeus() {
   const ul = $('#meus');
   ul.replaceChildren();
   $('#meus-box').hidden = envios.size === 0;
+  atualizarPrevia();
   for (const e of envios.values()) {
     const li = el('li');
     li.classList.toggle('oculta', !!e.oculta);
@@ -1181,7 +1193,7 @@ function renderOcultas() {
 function atualizarVazio() {
   const todas = document.querySelectorAll('#telas .tile').length;
   const visiveis = document.querySelectorAll('#telas .tile:not(.oculta)').length;
-  $('#vazio').hidden = visiveis > 0;
+  $('#vazio').hidden = visiveis > 0 || envios.size > 0;
   const tudoOculto = todas > 0 && visiveis === 0;
   $('#vazio-titulo').textContent = tudoOculto ? 'Todas as telas estão ocultas para você.' : 'Ninguém está compartilhando ainda.';
   $('#vazio-dica').innerHTML = tudoOculto ? 'Clique em <b>Mostrar</b> na faixa acima para ver de novo.'

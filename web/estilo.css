@@ -269,3 +269,8 @@ body.em-tela-cheia .aviso-atualizacao { display: none; }
   .lateral { width: auto; border-right: 0; border-bottom: 1px solid var(--graphite); max-height: 30vh; }
   #telas { grid-template-columns: 1fr; }
 }
+
+/* prévia da própria tela (só para quem envia) */
+.minha-previa { margin: 12px 16px 0; border-radius: 10px; overflow: hidden; background: #000; border: 1px solid var(--graphite, #2a2d33); position: relative; }
+.minha-previa .olho { position: absolute; top: 8px; left: 10px; z-index: 1; background: rgba(7,8,10,.7); padding: 3px 8px; border-radius: 6px; }
+.minha-previa video { width: 100%; max-height: 42vh; display: block; object-fit: contain; }
