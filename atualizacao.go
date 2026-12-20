@@ -37,7 +37,7 @@ import (
 
 // Versao do programa. Ao publicar, suba este número (versão semântica X.Y.Z):
 // o scripts/publicar.sh lê daqui.
-const Versao = "3.1.0"
+const Versao = "3.2.0"
 
 // endereço fixo do latest.json da release mais recente (o GitHub redireciona
 // para o arquivo anexado à última release publicada).
