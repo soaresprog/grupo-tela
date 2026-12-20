@@ -42,6 +42,10 @@ int main(int argc, char **argv) {
     const bool x11 = captura == "x11";
 
     QByteArray flags = qgetenv("QTWEBENGINE_CHROMIUM_FLAGS");
+    // Ao maximizar, a GPU não conseguia recriar a superfície de desenho
+    // (eglSwapBuffers 0x3003 no log) e o processo morria. A composição por
+    // software evita isso; o vídeo continua fluindo. GT_GPU=1 volta ao normal.
+    if (qgetenv("GT_GPU") != "1") flags += " --disable-gpu-compositing";
     if (x11) {
         // Captura direta pelo X11: a janela precisa rodar no XWayland.
         flags += " --disable-features=WebRTCPipeWireCapturer";
