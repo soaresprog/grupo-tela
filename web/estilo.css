@@ -284,3 +284,9 @@ body.em-tela-cheia .aviso-atualizacao { display: none; }
   border: 1px solid var(--graphite, #2a2d33); cursor: pointer; color: var(--ash); }
 .escolha-tipo .opcao:has(input:checked) { border-color: var(--accent, #7aa2ff); color: var(--paper, #fff); }
 .escolha-tipo .opcao input { accent-color: var(--accent, #7aa2ff); }
+
+/* maximizar dentro do app (não usa a tela cheia do sistema; funciona compartilhando) */
+.maxi { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; max-height: none !important;
+  z-index: 60; border-radius: 0 !important; margin: 0 !important; background: #000; }
+.maxi video { width: 100%; height: 100%; max-height: none; object-fit: contain; }
+.minha-previa.maxi { display: flex; align-items: center; justify-content: center; border: 0; }

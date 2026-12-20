@@ -190,7 +190,7 @@ async function iniciar() {
   mostrarTipo();
   $('#form-fixa').onsubmit = (e) => { e.preventDefault(); if (tipoSala() === 'fixa') criarFixa(); else criarRapida(); };
 
-  $('#previa-cheia').onclick = () => telaCheia($('#minha-previa'));
+  $('#previa-cheia').onclick = () => toggleMaxi($('#minha-previa'));
   $('#btn-copiar').onclick =() => copiar($('#sala-codigo').textContent, 'Código copiado. Mande para os amigos!');
   $('#btn-sair').onclick = sairDaSala;
   $('#btn-compartilhar').onclick = compartilharTela;
@@ -1030,12 +1030,14 @@ function criarTile(p, sid) {
   const vol = el('input'); vol.type = 'range'; vol.min = 0; vol.max = 1; vol.step = 0.05; vol.value = 1; vol.title = 'Volume';
   const ocultar = botao('eye-off', 'Ocultar esta tela (só para você)', 'b-ocultar');
   const foco = botao('scan', 'Destacar', 'b-foco');
-  barra.append(mudo, vol, ocultar, foco);
+  const maxi = botao('maximize', 'Maximizar nesta janela (Esc volta)', 'b-maxi');
+  maxi.onclick = () => toggleMaxi(div);
+  barra.append(mudo, vol, ocultar, foco, maxi);
   mudo.onclick = () => { v.muted = !v.muted; barra.classList.remove('fixa'); atualizarTile(p, sid); };
   vol.oninput = () => { v.volume = +vol.value; v.muted = +vol.value === 0; atualizarTile(p, sid); };
   ocultar.onclick = () => ocultarTela(p, sid, true);
-  v.ondblclick = () => telaCheia(div);
-  div.querySelector('.capa-oculta').ondblclick = () => telaCheia(div);
+  v.ondblclick = () => toggleMaxi(div);
+  div.querySelector('.capa-oculta').ondblclick = () => toggleMaxi(div);
   foco.onclick = () => {
     const telas = $('#telas');
     const focado = div.classList.toggle('focado');
@@ -1058,6 +1060,7 @@ function atualizarTile(p, sid) {
   t.el.querySelector('.disco').hidden = !musica;
   t.el.querySelector('video').hidden = musica;
   t.el.querySelector('.b-foco').hidden = musica;
+  t.el.querySelector('.b-maxi').hidden = musica;
   // quem envia ocultou a imagem desta tela (o som continua)
   const pausada = !!info.oculta && !musica;
   t.el.classList.toggle('pausada', pausada);
@@ -1075,6 +1078,17 @@ function atualizarTile(p, sid) {
   b.title = v.muted ? 'Ativar o som desta tela' : 'Silenciar esta tela';
   b.setAttribute('aria-label', b.title);
   b.setAttribute('aria-pressed', String(v.muted));
+}
+
+// ---------------- maximizar dentro do app ----------------
+// Não usa a tela cheia do sistema: aumenta a tela (ou a prévia) para ocupar a
+// janela inteira do Go Nate. Funciona mesmo enquanto você está compartilhando.
+function toggleMaxi(el) {
+  if (!el) return;
+  const ja = el.classList.contains('maxi');
+  document.querySelectorAll('.maxi').forEach((x) => x.classList.remove('maxi'));
+  document.body.classList.toggle('com-maxi', !ja);
+  if (!ja) el.classList.add('maxi');
 }
 
 // ---------------- tela cheia ----------------
@@ -1436,7 +1450,10 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'F11') {
     e.preventDefault();
     if (document.fullscreenElement) sairTelaCheia(); else telaCheia(document.documentElement);
-  } else if (e.key === 'Escape' && document.fullscreenElement) sairTelaCheia();
+  } else if (e.key === 'Escape') {
+    if (document.fullscreenElement) sairTelaCheia();
+    else if (document.querySelector('.maxi')) toggleMaxi(document.querySelector('.maxi'));
+  }
 });
 // para os testes automáticos
 window.__gt = { pares, envios, ligarSom, criarEnvio, publicarEnvio, pararEnvio, atualizarApps, get meuId() { return meuId; } };
