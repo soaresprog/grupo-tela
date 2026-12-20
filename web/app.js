@@ -973,14 +973,12 @@ function criarTile(p, sid) {
   const vol = el('input'); vol.type = 'range'; vol.min = 0; vol.max = 1; vol.step = 0.05; vol.value = 1; vol.title = 'Volume';
   const ocultar = botao('eye-off', 'Ocultar esta tela (só para você)', 'b-ocultar');
   const foco = botao('scan', 'Destacar', 'b-foco');
-  const cheia = botao('maximize', 'Tela cheia', 'b-cheia');
-  barra.append(mudo, vol, ocultar, foco, cheia);
+  barra.append(mudo, vol, ocultar, foco);
   mudo.onclick = () => { v.muted = !v.muted; barra.classList.remove('fixa'); atualizarTile(p, sid); };
   vol.oninput = () => { v.volume = +vol.value; v.muted = +vol.value === 0; atualizarTile(p, sid); };
   ocultar.onclick = () => ocultarTela(p, sid, true);
   v.ondblclick = () => telaCheia(div);
   div.querySelector('.capa-oculta').ondblclick = () => telaCheia(div);
-  cheia.onclick = () => telaCheia(div);
   foco.onclick = () => {
     const telas = $('#telas');
     const focado = div.classList.toggle('focado');
@@ -1003,7 +1001,6 @@ function atualizarTile(p, sid) {
   t.el.querySelector('.disco').hidden = !musica;
   t.el.querySelector('video').hidden = musica;
   t.el.querySelector('.b-foco').hidden = musica;
-  t.el.querySelector('.b-cheia').hidden = musica;
   // quem envia ocultou a imagem desta tela (o som continua)
   const pausada = !!info.oculta && !musica;
   t.el.classList.toggle('pausada', pausada);
@@ -1047,12 +1044,6 @@ document.addEventListener('fullscreenchange', () => {
   document.body.classList.toggle('em-tela-cheia', !!fs);
   // o aviso (toast) precisa ficar dentro do elemento em tela cheia para aparecer
   (fs && fs !== document.documentElement ? fs : document.body).appendChild(toastEl);
-  for (const t of document.querySelectorAll('#telas .tile')) {
-    const b = t.querySelector('.b-cheia'), nela = t === fs;
-    b.innerHTML = icone(nela ? 'minimize' : 'maximize');
-    b.title = nela ? 'Sair da tela cheia (Esc)' : 'Tela cheia';
-    b.setAttribute('aria-label', b.title);
-  }
 });
 document.addEventListener('fullscreenerror', () => toast('O sistema não deixou entrar em tela cheia.'));
 
