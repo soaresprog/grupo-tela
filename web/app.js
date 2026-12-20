@@ -226,6 +226,41 @@ async function atualizarInicio() {
   if (estadoApp.atualizacao) renderAtualizacao(estadoApp.atualizacao);
   renderHospedagem();
   renderSalas();
+  renderEntradas();
+}
+
+// ---------------- salas que a pessoa já entrou (ficam salvas neste PC) ----------------
+const CHAVE_ENTRADAS = 'gt-entradas';
+function lerEntradas() {
+  try { const l = JSON.parse(localStorage.getItem(CHAVE_ENTRADAS) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; }
+}
+function salvarEntrada(texto) {
+  if (!texto) return;
+  const lista = [texto, ...lerEntradas().filter((t) => t !== texto)].slice(0, 8);
+  localStorage.setItem(CHAVE_ENTRADAS, JSON.stringify(lista));
+}
+function renderEntradas() {
+  const ul = $('#lista-entradas');
+  ul.replaceChildren();
+  const lista = lerEntradas();
+  $('#sem-entradas').hidden = lista.length > 0;
+  for (const texto of lista) {
+    const li = el('li');
+    const ic = el('span', 'avatar'); ic.style.background = 'var(--graphite)'; ic.style.color = 'var(--ash)';
+    ic.innerHTML = icone('hash');
+    const info = el('div', 'sala-info');
+    info.appendChild(el('b', 'mono', texto));
+    info.appendChild(el('span', 'mono', 'entrou antes · entrar de novo com este código'));
+    const entrar = el('button', 'primario', 'Entrar'); entrar.type = 'button';
+    entrar.onclick = () => entrarComCodigo(texto);
+    const tirar = botao('x', 'Tirar esta sala da lista', 'fantasma icone-so');
+    tirar.onclick = () => {
+      localStorage.setItem(CHAVE_ENTRADAS, JSON.stringify(lerEntradas().filter((t) => t !== texto)));
+      renderEntradas();
+    };
+    li.append(ic, info, entrar, tirar);
+    ul.appendChild(li);
+  }
 }
 
 function renderHospedagem() {
@@ -355,6 +390,7 @@ function entrarComCodigo(txt) {
   if (!pegarNome()) return;
   const c = lerCodigo(txt);
   if (!c) { $('#aviso-inicio').textContent = 'Código inválido. Ele tem este formato: palavras-separadas-por-traço-ABC123'; $('#codigo').focus(); return; }
+  salvarEntrada(c.texto);
   abrirSala({ codigo: c.codigo, nome: '', permanente: false, anfitriao: false, url: c.url, texto: c.texto });
 }
 
