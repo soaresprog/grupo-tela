@@ -7,8 +7,22 @@ só troca as mensagens de conexão e o chat.
 
 - **Windows**: `dist/GoNate.exe`, um arquivo só, portátil (janela com o WebView2 do Edge).
 - **Linux**: `dist/go-nate` (núcleo) + `dist/go-nate-janela` (janela Qt WebEngine, a do KDE).
-  Comando `go-nate` (atalho em `~/.local/bin`).
+  Comando `go-nate` (link em `~/.local/bin/go-nate` → `dist/go-nate`) e atalho “Go Nate” no menu
+  (`~/.local/share/applications/go-nate.desktop`). Ele abre a **janela nativa Qt**; o Brave em modo
+  aplicativo só entra se o `go-nate-janela` não existir (plano B).
 - Sem conta, sem domínio, sem servidor na nuvem.
+- **Atualiza sozinho** pelo GitHub Releases: os amigos instalam uma vez e o programa avisa quando
+  sai versão nova (veja “Atualização automática”).
+
+## Novidades da versão 3.1
+
+| | O que faz |
+|---|---|
+| **Tela cheia consertada** | Botão ⤢ na tela, clique duplo, **F11** (janela toda) e **Esc** para sair. A janela nativa acompanha a página nos dois sistemas: no Linux a janela Qt entra/sai e volta como estava (maximizada ou não), e se você sair pela tecla do KDE a página sai junto; no Windows a janela do WebView2 cobre o monitor inteiro sem bordas e volta para a posição de antes. Dá para trocar de uma tela para outra direto, os avisos aparecem dentro da tela cheia e o botão vira “Sair da tela cheia”. |
+| **Método de captura** | Botão de engrenagem (**Configurações**) → **Captura de tela**: Automático ou um método da plataforma (Linux: portal do sistema/PipeWire ou X11 direto; Windows: Windows Graphics Capture ou Clássico DXGI/GDI). Fica salvo neste PC em `config.json` e vale ao reabrir (há o botão **Reabrir agora**). |
+| **Ocultar telas** | Na tela recebida, botão 👁 **Ocultar esta tela** (só no seu PC: some da grade e fica muda). Na lista **Na sala**, o olho ao lado da pessoa oculta **todas** as telas dela. As ocultas ficam na faixa **Ocultas para você**, com **Mostrar**. Na sua própria tela (“Você está enviando”), o olho **oculta da sala sem parar o envio**: a imagem deixa de ir e os amigos veem “Fulano ocultou esta tela”; o som continua (tire pelo seletor de som, se quiser). |
+| **Atualização automática** | Ao abrir, o programa confere a última release no GitHub. Se houver versão nova, aparece o aviso com **Atualizar agora**: baixa, confere o SHA256 e troca o programa sozinho, reabrindo em seguida. |
+| **Perfil não se perde mais** | A interface agora usa sempre a mesma porta local (127.0.0.1:47890; se estiver ocupada, outra qualquer). Antes a porta era sorteada a cada abertura e o navegador embutido tratava como outro “site”, perdendo nome, cor, foto e escolhas. |
 
 ## Novidades da versão 3
 
@@ -99,6 +113,103 @@ Dá para trocar o som de uma tela no meio, em **Você está enviando**.
 - Apps que tocam som por um serviço separado (ex.: alguns jogos com anti-cheat ou som pelo Wine/Proton)
   aparecem com o nome que o sistema der (no Linux, às vezes `PathOfExileSteam.exe`, `Wine`…).
 
+## Tela cheia
+
+- **Uma tela recebida**: passe o mouse e clique em ⤢ (ou clique duas vezes no vídeo). Clique de novo, ou **Esc**, para sair.
+  Clicar em ⤢ de outra tela troca direto.
+- **A janela toda**: **F11** (de novo para sair).
+- Linux: a janela Qt (`janela-linux/janela.cpp`) atende o pedido de tela cheia da página, guarda se estava maximizada e a
+  posição, e volta igual. Se a janela sair da tela cheia por fora (atalho do KDE), a página também sai. O Esc é tratado pela
+  própria janela enquanto está em tela cheia.
+- Windows: o WebView2 sozinho só deixava o elemento do tamanho da janela (era o “bug”). Agora a página avisa o programa
+  (`goNateTelaCheia`, ligado no `janela_windows.go`) e a janela Win32 tira a borda e cobre o monitor onde está; ao sair,
+  devolve a borda, a posição e o maximizado. **Não testado num Windows de verdade ainda.**
+
+## Método de captura de tela
+
+Engrenagem (no topo da tela inicial ou da sala) → **Configurações** → **Captura de tela**. Salvo em
+`~/.config/go-nate/config.json` (Windows: `%AppData%\go-nate\config.json`). Como o método é escolhido quando o motor web
+abre, a troca vale ao reabrir o programa (botão **Reabrir agora**).
+
+| Sistema | Método | Como funciona | Quando usar |
+|---|---|---|---|
+| Linux | **Automático** | Wayland → portal; sessão X11 → X11 | padrão |
+| Linux | **Portal do sistema (PipeWire)** | xdg-desktop-portal + PipeWire: abre o seletor do KDE | padrão no Wayland |
+| Linux | **X11 direto (XWayland)** | a janela roda pelo XWayland e o Go Nate mostra a própria lista de telas e janelas X11 | o seletor do KDE não abre, ou a tela chega preta. No Wayland só enxerga janelas X11 (jogos pelo Wine/Proton costumam ser) e as telas inteiras |
+| Windows | **Automático** | o WebView2 decide (normalmente Windows Graphics Capture) | padrão |
+| Windows | **Windows Graphics Capture** | força a WGC para telas e janelas (`--enable-features=AllowWgcScreenCapturer,AllowWgcWindowCapturer`) | jogos/vídeo; pode desenhar a borda amarela do Windows |
+| Windows | **Clássico (DXGI / GDI)** | desliga a WGC (`--disable-features=…`): tela pela duplicação DXGI, janelas pelo GDI | tela preta, travando, seletor falhando. Janelas de jogos podem sair pretas neste modo |
+
+No Windows as flags vão pela variável `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` antes de criar o WebView2. A Microsoft avisa
+que flags do navegador podem mudar entre versões do WebView2; se um método parar de fazer diferença, volte para Automático.
+
+## Ocultar telas
+
+- **De um amigo, só para você**: botão 👁 na barra da tela (ou o olho ao lado do nome em **Na sala** para ocultar todas as
+  telas da pessoa, inclusive as que ela abrir depois). A tela some da grade, o som dela fica mudo e ela aparece em
+  **Ocultas para você** com **Mostrar**. Você continua na sala; ninguém fica sabendo. (O vídeo continua chegando pela rede:
+  ocultar não economiza internet.)
+- **A sua, para a sala**: em **Você está enviando**, o olho ao lado do “parar”. O envio continua, mas a imagem deixa de ir
+  (`replaceTrack(null)`, sem renegociar) e os amigos veem “Fulano ocultou esta tela”. Quem entra enquanto está oculta também
+  não vê. Clique de novo para mostrar.
+
+## Atualização automática (GitHub Releases)
+
+Sem servidor próprio, sem conta e sem assinatura de código: tudo pelo GitHub Releases do repositório público
+`soaresprog/grupo-tela`.
+
+1. **Checagem**: ao abrir, o programa lê em segundo plano
+   `https://github.com/soaresprog/grupo-tela/releases/latest/download/latest.json` e compara a versão de lá com a constante
+   `Versao` (em `atualizacao.go`) usando versão semântica (3.10.0 > 3.9.0; 3.1.0-beta < 3.1.0). Sem internet, ou sem
+   release publicada, fica quieto (só anota no log). Dá para procurar de novo em **Configurações → Atualizações**.
+2. **Aviso**: havendo versão nova, aparece um cartão no canto com as notas e **Atualizar agora** (ou **Depois**, que esconde
+   até reabrir).
+3. **Atualização**: baixa o binário da plataforma para um arquivo temporário **na mesma pasta do programa**, confere o
+   **SHA256** contra o `latest.json` e só então troca:
+   - **Linux**: troca `go-nate` (e o `go-nate-janela`, que vai junto como “extra”), guardando os antigos como `.old`; se uma
+     troca falhar, volta tudo; depois apaga os `.old` e reabre o programa no mesmo processo (`exec`).
+   - **Windows**: renomeia `GoNate.exe` → `GoNate.exe.old` (o Windows deixa renomear o .exe em uso, não apagar), põe o novo
+     no lugar, abre o novo e fecha o antigo; o novo espera o antigo terminar e apaga o `.old` ao iniciar. Se a troca falhar,
+     o `.old` volta a ser `GoNate.exe`.
+   - Hash diferente ou download incompleto: nada é trocado e o aviso mostra o erro com **Tentar de novo**.
+   - O programa precisa poder gravar na própria pasta. Se o amigo deixou o .exe em `C:\Program Files`, o aviso pede para
+     mover para uma pasta dele (Documentos, Área de trabalho).
+
+Formato do `latest.json` (o script gera sozinho):
+
+```json
+{
+  "versao": "3.2.0",
+  "notas": "O que mudou",
+  "data": "2026-12-20T12:00:00Z",
+  "arquivos": {
+    "windows-amd64": { "nome": "GoNate.exe", "url": "https://github.com/soaresprog/grupo-tela/releases/download/v3.2.0/GoNate.exe", "sha256": "…" },
+    "linux-amd64": { "nome": "go-nate", "url": "…/v3.2.0/go-nate", "sha256": "…",
+                     "extras": [ { "nome": "go-nate-janela", "url": "…/v3.2.0/go-nate-janela", "sha256": "…" } ] }
+  }
+}
+```
+
+### Como publicar uma versão nova (passo a passo)
+
+1. Faça as mudanças e teste (`go test ./...` e `./build.sh`).
+2. Suba o número em `atualizacao.go`: `const Versao = "3.2.0"` (sempre maior que a última publicada).
+3. Commit e push: `git commit -am "Go Nate 3.2.0: …"` e `git push` (o script se recusa a publicar se houver mudança sem commit
+   ou se o seu commit for diferente do `origin/main`, porque a release é criada a partir da `main` do GitHub).
+4. Rode **`scripts/publicar.sh "O que mudou nesta versão"`** (ou `scripts/publicar.sh -f notas.md`; sem notas, usa a lista
+   de commits desde a última tag). Ele:
+   - confere se o `gh` está logado, se a tag `v3.2.0` ainda não existe e se a versão é maior que a última release;
+   - roda `./build.sh` (Linux + Windows) e confere que `dist/go-nate -versao` diz 3.2.0;
+   - copia `GoNate.exe`, `go-nate` e `go-nate-janela` para `dist/release-v3.2.0/`, gera o `SHA256SUMS.txt` e o `latest.json`;
+   - mostra tudo e **pergunta antes** de publicar; com “s”, roda `gh release create v3.2.0 --latest` anexando os 5 arquivos.
+5. Pronto: na próxima vez que os amigos abrirem o Go Nate, aparece o aviso **Atualizar agora**.
+
+Quem ainda está na **3.0.0** (sem atualizador) precisa baixar o `GoNate.exe` da release **uma última vez**; a partir da 3.1
+o programa se atualiza sozinho.
+
+Para testar sem publicar: `GN_ATUALIZACAO_URL=http://127.0.0.1:8899/latest.json go-nate` usa outro `latest.json`;
+`GN_SEM_ATUALIZACAO=1` desliga a checagem (o modo `-servidor` não checa).
+
 ## Perfil e identidade (sem conta)
 
 - Na primeira vez o programa gera um **identificador aleatório do aparelho** (um UUID) e guarda junto
@@ -123,7 +234,8 @@ não tem os cabeçalhos do Qt. O `.exe` não é assinado: o Windows SmartScreen 
 Executar assim mesmo”) e o Firewall pergunta se libera a rede. Se o Windows não tiver o
 “WebView2 Runtime”, o programa mostra o link oficial da Microsoft.
 
-Opções: `-porta-lan` (8790), `-salas arquivo.json`, `-servidor`, `-tunel`, `-stun`, `-turn …`, `-sem-janela` (testes).
+Opções: `-porta-lan` (8790), `-porta-ui` (0 = tenta 47890, senão qualquer livre), `-salas arquivo.json`, `-servidor`, `-tunel`,
+`-stun`, `-turn …`, `-sem-janela` (testes), `-versao`. (`-reiniciado-de` é de uso interno da atualização.)
 
 ## Se não conectar (“falhou (rede)” na lista)
 
@@ -150,4 +262,25 @@ repasse o vídeo. Os grátis exigem conta. Quando precisar: `-turn turn:servidor
   sala fixa, chat, duas telas da mesma pessoa, som só do app escolhido, música, silenciar uma tela, trocar o som
   no meio, recarregar sem duplicar e, depois de reiniciar o programa, entrar de novo na sala fixa vazia.
 - `testes/rodar-e2e-app.sh`: o mesmo básico com a janela Qt de verdade (abre uma janela por alguns segundos).
+- `testes/rodar-e2e-novidades.sh [binário] [pasta-prints]`: novidades da 3.1 com duas instâncias e Brave invisível: aviso
+  de versão nova (latest.json de teste local), configurações de captura (salvar, “Reabrir agora”), tela cheia (entrar,
+  trocar de tela, Esc, clique duplo), ocultar tela/pessoa e mostrar, e ocultar a própria tela para a sala.
+- `go test -run 'Versoes|SHA256|Trocar|Atualizar|Internet' -v .`: atualização — comparação de versões semânticas,
+  conferência de SHA256, troca com desfazer em caso de falha, fluxo completo com servidor de teste (hash errado não troca
+  nada; hash certo troca) e “sem internet fica quieto”.
 - Precisam de `npm i` em `testes/`.
+
+## Pendências
+
+- **Nada foi testado num Windows de verdade**: tela cheia da janela Win32, métodos de captura do WebView2 (flags da WGC),
+  troca do .exe com `.old` e o reinício (sair do job object) foram escritos com a API documentada e compilam, mas precisam
+  de um teste com um amigo. No Linux o ciclo inteiro foi testado (baixar → conferir → trocar → reabrir no mesmo processo).
+- **Nenhuma release foi publicada ainda** (nem push). Até a primeira release com `latest.json`, a checagem recebe 404 e fica
+  quieta. Para os amigos que já têm a 3.0.0, mande o `GoNate.exe` da primeira release uma última vez.
+- O SHA256 protege contra download corrompido ou trocado no caminho, mas **não** é uma assinatura: quem tiver acesso à conta
+  `soaresprog` no GitHub consegue publicar uma versão. Proteja a conta com 2FA.
+- Sem assinatura de código, o Windows SmartScreen pode avisar de novo no primeiro uso de cada versão nova baixada pelo
+  navegador; a troca feita pelo próprio programa normalmente não marca o arquivo como “baixado da internet”.
+- Modo X11 no Wayland só vê janelas XWayland; o portal continua sendo o recomendado.
+- O binário Linux da release (`go-nate-janela`) usa o Qt 6 do sistema: serve para Fedora/Bazzite recentes; outras distros
+  podem precisar compilar com o `./build.sh`.

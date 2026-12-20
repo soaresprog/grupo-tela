@@ -13,7 +13,12 @@ mkdir -p dist
 
 if [[ $ALVO == tudo || $ALVO == windows ]]; then
   command -v go-winres >/dev/null || go install github.com/tc-hib/go-winres@latest
-  (cd winres && go-winres make --in winres.json --out ../rsrc --arch amd64)   # ícone + manifesto
+  # ícone + manifesto + versão do .exe (tirada da constante Versao em atualizacao.go)
+  VERSAO=$(sed -n 's/^const Versao = "\([^"]*\)".*/\1/p' atualizacao.go); V4="${VERSAO%%-*}.0"
+  sed -E -e "s/(\"(version|file_version|product_version)\": )\"[0-9.]+\"/\1\"$V4\"/g" \
+         -e "s/(\"(ProductVersion|FileVersion)\": )\"[^\"]*\"/\1\"$VERSAO\"/g" winres/winres.json > winres/.winres-versao.json
+  (cd winres && go-winres make --in .winres-versao.json --out ../rsrc --arch amd64)
+  rm -f winres/.winres-versao.json
   GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w -H=windowsgui" -o dist/GoNate.exe .
 fi
 

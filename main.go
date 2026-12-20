@@ -32,8 +32,6 @@ import (
 //go:embed web
 var arquivosWeb embed.FS
 
-const versao = "3.0.0"
-
 const alfabeto = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 func aleatorio(n int) string {
@@ -52,6 +50,7 @@ type app struct {
 	tunel      tunel
 	portaLAN   int
 	iceJSON    []byte
+	atual      *atualizador
 
 	mu       sync.Mutex
 	modo     string // "", "internet", "lan" (como os amigos chegam até este PC)
@@ -158,16 +157,58 @@ func (a *app) api(w http.ResponseWriter, r *http.Request, hostUI string) {
 		a.apiAudio(w, r)
 		return
 	}
-	if r.URL.Path != "/api/estado" && r.Method != "POST" {
+	somenteLeitura := r.URL.Path == "/api/estado" || r.URL.Path == "/api/atualizacao" || r.URL.Path == "/api/config"
+	if !somenteLeitura && r.Method != "POST" {
 		http.Error(w, "use POST", 405)
 		return
 	}
 	switch r.URL.Path {
 	case "/api/estado":
-		responderJSON(w, 200, map[string]any{"versao": versao, "sistema": runtime.GOOS,
+		responderJSON(w, 200, map[string]any{"versao": Versao, "sistema": runtime.GOOS,
 			"hospedagem": a.estadoHospedagem(), "salas": a.sinal.listar(),
 			"local": "ws://" + a.enderecoSn + "/ws",
-			"temCloudflared": acharCloudflared() != "", "pessoas": a.sinal.quantos()})
+			"temCloudflared": acharCloudflared() != "", "pessoas": a.sinal.quantos(),
+			"atualizacao": a.atual.resumo()})
+	case "/api/atualizacao":
+		responderJSON(w, 200, a.atual.resumo())
+	case "/api/verificar":
+		ctx, cancelar := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancelar()
+		a.atual.verificar(ctx)
+		responderJSON(w, 200, a.atual.resumo())
+	case "/api/atualizar":
+		// baixa, confere o SHA256 e troca o binário; depois reabre o programa
+		ctx, cancelar := context.WithTimeout(r.Context(), 15*time.Minute)
+		defer cancelar()
+		if err := a.atual.atualizar(ctx, destinoExtra); err != nil {
+			responderJSON(w, 500, map[string]any{"erro": err.Error()})
+			return
+		}
+		responderJSON(w, 200, map[string]any{"ok": true, "reiniciando": true})
+		pedirReinicio()
+	case "/api/config":
+		if r.Method == "POST" {
+			var pedido struct {
+				Captura string `json:"captura"`
+			}
+			lerJSON(r, &pedido)
+			if !metodoValido(pedido.Captura) {
+				responderJSON(w, 400, map[string]any{"erro": "método de captura desconhecido"})
+				return
+			}
+			c := carregarConfig()
+			c.Captura = pedido.Captura
+			if err := salvarConfig(c); err != nil {
+				responderJSON(w, 500, map[string]any{"erro": "não consegui salvar: " + err.Error()})
+				return
+			}
+		}
+		c := carregarConfig()
+		responderJSON(w, 200, map[string]any{"captura": c.Captura, "capturaEmUso": capturaUsada,
+			"metodos": metodosCaptura(), "precisaReabrir": c.Captura != capturaUsada})
+	case "/api/reiniciar":
+		responderJSON(w, 200, map[string]any{"ok": true})
+		pedirReinicio()
 	case "/api/hospedar":
 		var pedido struct {
 			Modo   string `json:"modo"`
@@ -232,13 +273,18 @@ func main() {
 	servidor := flag.Bool("servidor", false, "modo servidor, sem janela: deixa as salas fixas sempre disponíveis na rede local (porta -porta-lan)")
 	comTunel := flag.Bool("tunel", false, "com -servidor: abre também o túnel da Cloudflare (internet)")
 	arqSalas := flag.String("salas", filepath.Join(pastaConfig(), "salas.json"), "arquivo onde ficam as salas fixas")
+	reiniciadoDe := flag.Int("reiniciado-de", 0, "uso interno: PID do processo anterior (ao reabrir depois de atualizar)")
 	flag.Parse()
 	if *mostrarVersao {
-		fmt.Println("Go Nate", versao)
+		fmt.Println("Go Nate", Versao)
 		return
 	}
+	aguardarProcessoAnterior(*reiniciadoDe)
 	configurarLog()
 	prepararProcesso()
+	exe := caminhoExecutavel()
+	limparVelhos(exe) // .old de uma atualização anterior
+	capturaUsada = carregarConfig().Captura
 
 	ice := []map[string]any{}
 	for _, u := range strings.Split(*stun, ",") {
@@ -253,7 +299,17 @@ func main() {
 
 	tk := make([]byte, 16)
 	rand.Read(tk)
-	a := &app{token: hex.EncodeToString(tk), sinal: novaSinalizacao(*arqSalas), portaLAN: *portaLAN, iceJSON: iceJSON}
+	a := &app{token: hex.EncodeToString(tk), sinal: novaSinalizacao(*arqSalas), portaLAN: *portaLAN, iceJSON: iceJSON,
+		atual: novoAtualizador(exe)}
+	if *servidor || os.Getenv("GN_SEM_ATUALIZACAO") == "1" {
+		a.atual.mudar("desligada", "")
+	} else {
+		go func() { // em segundo plano; sem internet fica quieto
+			ctx, cancelar := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancelar()
+			a.atual.verificar(ctx)
+		}()
+	}
 
 	// servidor de sinalização (só 127.0.0.1; o túnel repassa para cá)
 	lnSn, err := net.Listen("tcp", "127.0.0.1:0")
@@ -263,10 +319,17 @@ func main() {
 	a.enderecoSn = lnSn.Addr().String()
 	go (&http.Server{Handler: a.sinal.handler(false), ReadHeaderTimeout: 10 * time.Second}).Serve(lnSn)
 
-	// interface (só 127.0.0.1)
-	lnUI, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *portaUI))
-	if err != nil {
-		log.Fatal(err)
+	// interface (só 127.0.0.1). Tenta sempre a mesma porta: o perfil e as
+	// escolhas guardadas pela página (localStorage) são por endereço, então
+	// com porta sorteada a cada abertura eles se perderiam.
+	var lnUI net.Listener
+	if *portaUI == 0 {
+		lnUI, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", portaUIPreferida))
+	}
+	if lnUI == nil {
+		if lnUI, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *portaUI)); err != nil {
+			log.Fatal(err)
+		}
 	}
 	hostUI := lnUI.Addr().String()
 	web, _ := fs.Sub(arquivosWeb, "web")
@@ -290,7 +353,7 @@ func main() {
 	go (&http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}).Serve(lnUI)
 
 	url := fmt.Sprintf("http://%s/?t=%s", hostUI, a.token)
-	log.Printf("Go Nate %s — interface em %s (sinalização em %s)", versao, url, a.enderecoSn)
+	log.Printf("Go Nate %s — interface em %s (sinalização em %s)", Versao, url, a.enderecoSn)
 	if *servidor {
 		rodarServidor(a, *comTunel)
 		return
@@ -299,12 +362,23 @@ func main() {
 		fmt.Println(url)
 		select {}
 	}
-	if err := abrirJanela(url); err != nil {
+	if err := abrirJanela(url, capturaUsada); err != nil {
 		log.Printf("janela: %v", err)
 		avisarErro(err.Error())
 	}
 	a.pararHospedagem()
+	if pedidoReinicio.Load() {
+		log.Printf("reabrindo o programa")
+		if err := reiniciarPrograma(exe); err != nil {
+			log.Printf("não consegui reabrir: %v", err)
+			avisarErro("O Go Nate foi atualizado, mas não consegui abrir de novo sozinho. Abra o programa outra vez. (" + err.Error() + ")")
+		}
+	}
 }
+
+// porta fixa da interface local (127.0.0.1); se estiver ocupada (outra
+// instância aberta), usa uma livre qualquer.
+const portaUIPreferida = 47890
 
 // rodarServidor: sem janela, mantém as salas fixas abertas para os amigos
 // (rede local e, com -tunel, internet). Bom para um PC que fica ligado.

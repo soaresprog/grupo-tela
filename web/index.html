@@ -14,7 +14,10 @@
 <section id="inicio">
   <header class="barra-topo">
     <div class="marca"><span class="losango"></span>Go Nate <span id="versao" class="mono fraco"></span></div>
-    <div id="hospedagem" class="hospedagem"></div>
+    <div class="topo-direita">
+      <div id="hospedagem" class="hospedagem"></div>
+      <button type="button" class="fantasma icone-so btn-config" title="Configurações"><i data-i="settings-2"></i></button>
+    </div>
   </header>
 
   <div class="inicio-grade">
@@ -93,6 +96,7 @@
       <button id="btn-compartilhar" class="primario"><i data-i="monitor-up"></i> Compartilhar tela</button>
       <button id="btn-musica" class="fantasma"><i data-i="music"></i> Tocar música</button>
       <button id="btn-chat" class="fantasma icone-so" title="Chat da sala"><i data-i="message-square"></i><span id="chat-novas" class="contador" hidden></span></button>
+      <button type="button" class="fantasma icone-so btn-config" title="Configurações"><i data-i="settings-2"></i></button>
       <button id="btn-sair" class="fantasma"><i data-i="log-out"></i> <span>Sair</span></button>
     </div>
   </header>
@@ -107,11 +111,17 @@
       </div>
     </aside>
 
-    <div id="telas">
-      <div id="vazio" class="vazio">
-        <i data-i="monitor-up"></i>
-        <p>Ninguém está compartilhando ainda.</p>
-        <p class="fraco">Copie o código da sala, mande para os amigos e clique em <b>Compartilhar tela</b>.</p>
+    <div class="palco">
+      <div id="ocultas" class="ocultas" hidden>
+        <span class="olho"><i data-i="eye-off"></i> Ocultas para você</span>
+        <ul id="lista-ocultas"></ul>
+      </div>
+      <div id="telas">
+        <div id="vazio" class="vazio">
+          <i data-i="monitor-up"></i>
+          <p id="vazio-titulo">Ninguém está compartilhando ainda.</p>
+          <p id="vazio-dica" class="fraco">Copie o código da sala, mande para os amigos e clique em <b>Compartilhar tela</b>.</p>
+        </div>
       </div>
     </div>
 
@@ -183,6 +193,48 @@
     </div>
   </form>
 </dialog>
+
+<!-- ============ JANELA: CONFIGURAÇÕES ============ -->
+<dialog id="dlg-config" class="dialogo">
+  <form method="dialog" id="form-config">
+    <h2>Configurações</h2>
+    <section class="secao-config">
+      <h3 class="olho">Captura de tela</h3>
+      <label class="campo">Método de captura
+        <select id="cfg-captura"></select>
+      </label>
+      <p id="cfg-captura-dica" class="dica"></p>
+      <p class="dica">Se a tela chegar preta, o seletor não abrir ou a captura travar, troque o método aqui.
+        Fica salvo neste PC e vale a partir da próxima vez que o Go Nate abrir.</p>
+      <div id="cfg-reabrir" class="faixa-aviso" hidden>
+        <span>Método novo salvo. Reabra o Go Nate para usar.</span>
+        <button type="button" id="btn-reabrir" class="primario"><i data-i="refresh-cw"></i> Reabrir agora</button>
+      </div>
+    </section>
+    <section class="secao-config">
+      <h3 class="olho">Atualizações</h3>
+      <p id="cfg-versao" class="dica"></p>
+      <div class="linha-botoes">
+        <button type="button" id="btn-procurar-atualizacao" class="fantasma"><i data-i="refresh-cw"></i> Procurar agora</button>
+        <button type="button" id="btn-cfg-atualizar" class="primario" hidden><i data-i="download"></i> Atualizar agora</button>
+      </div>
+    </section>
+    <div class="linha-botoes fim">
+      <button value="fechar" class="fantasma" formnovalidate>Fechar</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ============ AVISO: VERSÃO NOVA ============ -->
+<aside id="aviso-atualizacao" class="aviso-atualizacao" role="status" hidden>
+  <div class="aa-topo"><i data-i="download"></i><b id="aa-titulo">Versão nova do Go Nate</b></div>
+  <p id="aa-notas" class="aa-notas"></p>
+  <p id="aa-estado" class="aa-estado" hidden></p>
+  <div class="linha-botoes fim">
+    <button type="button" id="aa-depois" class="fantasma">Depois</button>
+    <button type="button" id="aa-atualizar" class="primario"><i data-i="download"></i> Atualizar agora</button>
+  </div>
+</aside>
 
 <div id="toast" role="status" hidden></div>
 

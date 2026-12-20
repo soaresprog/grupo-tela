@@ -27,11 +27,14 @@ let ctxAudio = null, workletPronto = null;
 let appsCache = [];            // apps tocando som (para os seletores)
 let chatNovas = 0;
 let perfil = carregarPerfil();
+const toastEl = document.getElementById('toast');
+// telas que EU escondi (só no meu PC): por tela (sid) ou todas de uma pessoa (uid)
+const ocultos = carregarOcultos();
 
 // ---------------- utilidades ----------------
 
 function toast(msg, ms = 4000) {
-  const t = $('#toast');
+  const t = toastEl;
   t.textContent = msg; t.hidden = false;
   clearTimeout(toast._t);
   toast._t = setTimeout(() => (t.hidden = true), ms);
@@ -195,10 +198,21 @@ async function iniciar() {
     $('#chat-texto').value = '';
   };
   for (const b of document.querySelectorAll('.btn-atualizar-apps')) b.onclick = () => atualizarApps(true);
+  for (const b of document.querySelectorAll('.btn-config')) b.onclick = abrirConfig;
+  $('#btn-reabrir').onclick = reabrirPrograma;
+  $('#btn-procurar-atualizacao').onclick = procurarAtualizacao;
+  $('#btn-cfg-atualizar').onclick = atualizarAgora;
+  $('#aa-atualizar').onclick = atualizarAgora;
+  $('#aa-depois').onclick = () => {
+    const v = estadoApp.atualizacao?.nova?.versao;
+    if (v) sessionStorage.setItem('gt-adiar', v);
+    $('#aviso-atualizacao').hidden = true;
+  };
 
   fetch('/config.json').then((r) => r.json()).then((c) => (cfgRTC = c)).catch(() => {});
   await atualizarInicio();
   $('#versao').textContent = estadoApp.versao ? 'v' + estadoApp.versao : '';
+  acompanharAtualizacao();
 
   // a janela foi recarregada com uma sala aberta: volta para ela
   const salva = sessionStorage.getItem('gt-sala');
@@ -209,6 +223,7 @@ async function iniciar() {
 
 async function atualizarInicio() {
   estadoApp = await api('estado').catch(() => ({})) || {};
+  if (estadoApp.atualizacao) renderAtualizacao(estadoApp.atualizacao);
   renderHospedagem();
   renderSalas();
 }
@@ -443,6 +458,7 @@ function tratar(m) {
         if (telas && !telas.some((t) => t.sid === sid)) removerTile(p, sid);
         else atualizarTile(p, sid);
       }
+      renderOcultas();
       renderPessoas();
       break;
     }
@@ -774,7 +790,7 @@ function publicarEnvio(e) {
 }
 
 function enviarEstado() {
-  enviar({ t: 'estado', dados: { telas: [...envios.values()].map((e) => ({ sid: e.sid, tipo: e.tipo, rotulo: e.rotulo, som: e.somNome })) } });
+  enviar({ t: 'estado', dados: { telas: [...envios.values()].map((e) => ({ sid: e.sid, tipo: e.tipo, rotulo: e.rotulo, som: e.somNome, oculta: !!e.oculta })) } });
 }
 
 function pararEnvio(sid, avisar = true) {
@@ -795,8 +811,12 @@ function adicionarEnvioAoPar(p, e) {
   const lista = [];
   for (const track of e.stream.getTracks()) {
     const s = p.pc.addTrack(track, e.stream);
+    s.gnVideo = track.kind === 'video';
     lista.push(s);
-    if (track.kind === 'video') preferirCodec(p.pc, s, e.codec);
+    if (s.gnVideo) {
+      preferirCodec(p.pc, s, e.codec);
+      if (e.oculta) s.replaceTrack(null).catch(() => {});   // tela oculta: quem entra agora não vê a imagem
+    }
   }
   p.senders.set(e.sid, lista);
   aplicarBitrate(p, e);
@@ -841,22 +861,54 @@ async function mudarQualidade(e, qn) {
   for (const p of pares.values()) aplicarBitrate(p, e);
 }
 
+// Ocultar a minha tela para a sala, sem parar o envio nem sair: a imagem
+// deixa de ir (replaceTrack(null), sem renegociar) e os outros veem um aviso.
+// O som continua (dá para tirar no seletor de som).
+async function ocultarMeu(e, ocultar) {
+  if (!e.video) return;
+  e.oculta = ocultar;
+  for (const p of pares.values()) {
+    for (const s of p.senders.get(e.sid) || []) {
+      if (s.gnVideo) { try { await s.replaceTrack(ocultar ? null : e.video); } catch (err) { console.warn(err); } }
+    }
+    if (!ocultar) aplicarBitrate(p, e);
+  }
+  renderMeus(); enviarEstado(); renderPessoas();
+  toast(ocultar ? `“${e.rotulo}” está oculta: a sala vê um aviso no lugar da imagem.` : `“${e.rotulo}” voltou a aparecer para a sala.`);
+}
+
 function renderMeus() {
   const ul = $('#meus');
   ul.replaceChildren();
   $('#meus-box').hidden = envios.size === 0;
   for (const e of envios.values()) {
     const li = el('li');
+    li.classList.toggle('oculta', !!e.oculta);
     const topo = el('div', 'meu-topo');
     const ic = el('span'); ic.innerHTML = icone(e.tipo === 'musica' ? 'music' : 'monitor-up');
     const parar = botao('circle-stop', 'Parar de enviar', 'fantasma icone-so perigo');
     parar.onclick = () => pararEnvio(e.sid);
-    topo.append(ic, el('span', 'rot', e.rotulo), el('span', 'selo vivo', 'ao vivo'), parar);
+    topo.append(ic, el('span', 'rot', e.rotulo), e.oculta ? el('span', 'selo', 'oculta') : el('span', 'selo vivo', 'ao vivo'));
+    if (e.video) {
+      const ocultar = botao(e.oculta ? 'eye' : 'eye-off', e.oculta ? 'Mostrar de novo para a sala' : 'Ocultar da sala (sem parar)', 'fantasma icone-so b-ocultar-meu');
+      ocultar.setAttribute('aria-pressed', String(!!e.oculta));
+      ocultar.onclick = () => ocultarMeu(e, !e.oculta);
+      topo.appendChild(ocultar);
+    }
+    topo.appendChild(parar);
     li.appendChild(topo);
     if (e.video) {
+      const quadro = el('div', 'meu-quadro');
       const v = el('video'); v.muted = true; v.autoplay = true; v.playsInline = true;
       v.srcObject = new MediaStream([e.video]);
-      li.appendChild(v);
+      quadro.appendChild(v);
+      if (e.oculta) {
+        const capa = el('div', 'meu-capa');
+        capa.innerHTML = icone('eye-off');
+        capa.appendChild(el('span', '', 'Oculta para a sala'));
+        quadro.appendChild(capa);
+      }
+      li.appendChild(quadro);
       const q = el('select'); q.title = 'Qualidade';
       for (const [k, txt] of [['720p30', '720p · 30'], ['1080p30', '1080p · 30'], ['1080p60', '1080p · 60'], ['1440p60', '1440p · 60']]) {
         const o = el('option', '', txt); o.value = k; q.appendChild(o);
@@ -899,6 +951,7 @@ function mostrarRemoto(p, stream, track) {
   stream.onremovetrack = () => { if (!stream.getTracks().length) removerTile(p, sid); else atualizarTile(p, sid); };
   stream.onaddtrack = () => atualizarTile(p, sid);
   atualizarTile(p, sid);
+  renderOcultas();
   v.play().catch(() => {
     v.muted = true; v.play().catch(() => {});
     atualizarTile(p, sid);
@@ -912,17 +965,21 @@ function criarTile(p, sid) {
   div.dataset.sid = sid;
   div.innerHTML = `<video autoplay playsinline></video>
     <div class="disco" hidden>${icone('music')}<b class="disco-rot"></b><span class="disco-som"></span></div>
+    <div class="capa-oculta" hidden>${icone('eye-off')}<b class="capa-rot"></b><span>A imagem volta quando a pessoa mostrar de novo.</span></div>
     <div class="barra"><span class="quem"></span><span class="stats"></span></div>`;
   const v = div.querySelector('video');
   const barra = div.querySelector('.barra');
   const mudo = botao('volume-2', 'Silenciar esta tela', 'b-mudo');
   const vol = el('input'); vol.type = 'range'; vol.min = 0; vol.max = 1; vol.step = 0.05; vol.value = 1; vol.title = 'Volume';
+  const ocultar = botao('eye-off', 'Ocultar esta tela (só para você)', 'b-ocultar');
   const foco = botao('scan', 'Destacar', 'b-foco');
   const cheia = botao('maximize', 'Tela cheia', 'b-cheia');
-  barra.append(mudo, vol, foco, cheia);
+  barra.append(mudo, vol, ocultar, foco, cheia);
   mudo.onclick = () => { v.muted = !v.muted; barra.classList.remove('fixa'); atualizarTile(p, sid); };
   vol.oninput = () => { v.volume = +vol.value; v.muted = +vol.value === 0; atualizarTile(p, sid); };
+  ocultar.onclick = () => ocultarTela(p, sid, true);
   v.ondblclick = () => telaCheia(div);
+  div.querySelector('.capa-oculta').ondblclick = () => telaCheia(div);
   cheia.onclick = () => telaCheia(div);
   foco.onclick = () => {
     const telas = $('#telas');
@@ -931,9 +988,9 @@ function criarTile(p, sid) {
     telas.classList.toggle('foco', focado);
   };
   $('#telas').appendChild(div);
-  $('#vazio').hidden = true;
-  const t = { el: div, stream: null, statsAnt: null };
+  const t = { el: div, stream: null, statsAnt: null, escondida: false, mudoAntes: false };
   p.tiles.set(sid, t);
+  atualizarVazio();
   return t;
 }
 
@@ -947,6 +1004,12 @@ function atualizarTile(p, sid) {
   t.el.querySelector('video').hidden = musica;
   t.el.querySelector('.b-foco').hidden = musica;
   t.el.querySelector('.b-cheia').hidden = musica;
+  // quem envia ocultou a imagem desta tela (o som continua)
+  const pausada = !!info.oculta && !musica;
+  t.el.classList.toggle('pausada', pausada);
+  t.el.querySelector('.capa-oculta').hidden = !pausada;
+  t.el.querySelector('.capa-rot').textContent = `${p.perfil.nome} ocultou esta tela`;
+  aplicarOculta(p, sid, t);
   const rot = info.rotulo || (musica ? 'Música' : 'Tela');
   const quem = t.el.querySelector('.quem');
   quem.replaceChildren(avatar(p.perfil, 20), el('span', '', `${p.perfil.nome} · ${rot}`));
@@ -960,18 +1023,142 @@ function atualizarTile(p, sid) {
   b.setAttribute('aria-pressed', String(v.muted));
 }
 
-function telaCheia(alvo) {
-  if (document.fullscreenElement) document.exitFullscreen();
-  else alvo.requestFullscreen().catch(() => {});
+// ---------------- tela cheia ----------------
+// A página pede a tela cheia de um elemento (uma tela recebida, ou a janela
+// toda com F11) e a janela nativa acompanha: no Linux a janela Qt reage ao
+// pedido; no Windows a página avisa o programa (goNateTelaCheia) para a
+// janela cobrir o monitor. Clicar de novo, Esc ou F11 saem.
+async function telaCheia(alvo) {
+  const atual = document.fullscreenElement;
+  try {
+    if (atual === alvo) { await document.exitFullscreen(); return; }
+    if (atual) await document.exitFullscreen();   // troca de uma tela para outra
+    await alvo.requestFullscreen({ navigationUI: 'hide' });
+  } catch (e) {
+    if (document.fullscreenElement !== alvo) toast('Não consegui mudar a tela cheia: ' + e.message);
+  }
 }
+function sairTelaCheia() {
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+document.addEventListener('fullscreenchange', () => {
+  const fs = document.fullscreenElement;
+  try { if (typeof window.goNateTelaCheia === 'function') window.goNateTelaCheia(!!fs); } catch {}
+  document.body.classList.toggle('em-tela-cheia', !!fs);
+  // o aviso (toast) precisa ficar dentro do elemento em tela cheia para aparecer
+  (fs && fs !== document.documentElement ? fs : document.body).appendChild(toastEl);
+  for (const t of document.querySelectorAll('#telas .tile')) {
+    const b = t.querySelector('.b-cheia'), nela = t === fs;
+    b.innerHTML = icone(nela ? 'minimize' : 'maximize');
+    b.title = nela ? 'Sair da tela cheia (Esc)' : 'Tela cheia';
+    b.setAttribute('aria-label', b.title);
+  }
+});
+document.addEventListener('fullscreenerror', () => toast('O sistema não deixou entrar em tela cheia.'));
 
 function removerTile(p, sid) {
   const t = p.tiles.get(sid);
   if (!t) return;
+  if (t.el.contains(toastEl)) document.body.appendChild(toastEl);
+  if (document.fullscreenElement === t.el) sairTelaCheia();
   if (t.el.classList.contains('focado')) $('#telas').classList.remove('foco');
   t.el.remove();
   p.tiles.delete(sid);
-  $('#vazio').hidden = !!document.querySelector('#telas .tile');
+  ocultos.telas.delete(sid);
+  salvarOcultos();
+  atualizarVazio();
+  renderOcultas();
+}
+
+// ---------------- ocultar telas (só no meu PC) ----------------
+// Esconde a tela de alguém sem sair da sala: some da grade, o som dela fica
+// mudo e ela aparece na faixa "Ocultas para você" com o botão Mostrar.
+// Dá para ocultar uma tela só ou todas as de uma pessoa (lista "Na sala").
+
+function carregarOcultos() {
+  let o = {};
+  try { o = JSON.parse(sessionStorage.getItem('gt-ocultos') || '{}') || {}; } catch {}
+  return { telas: new Set(o.telas || []), pessoas: new Set(o.pessoas || []) };
+}
+function salvarOcultos() {
+  sessionStorage.setItem('gt-ocultos', JSON.stringify({ telas: [...ocultos.telas], pessoas: [...ocultos.pessoas] }));
+}
+function telaOculta(p, sid) { return ocultos.telas.has(sid) || ocultos.pessoas.has(p.perfil.uid); }
+
+function aplicarOculta(p, sid, t) {
+  const oculta = telaOculta(p, sid);
+  const v = t.el.querySelector('video');
+  t.el.classList.toggle('oculta', oculta);
+  if (oculta && !t.escondida) {
+    t.escondida = true;
+    t.mudoAntes = v.muted;
+    v.muted = true;
+    if (document.fullscreenElement === t.el) sairTelaCheia();
+    if (t.el.classList.contains('focado')) { t.el.classList.remove('focado'); $('#telas').classList.remove('foco'); }
+  } else if (!oculta && t.escondida) {
+    t.escondida = false;
+    v.muted = t.mudoAntes;
+    v.play().catch(() => {});
+  }
+  const b = t.el.querySelector('.b-mudo');
+  if (b) { b.innerHTML = icone(v.muted ? 'volume-x' : 'volume-2'); b.classList.toggle('mudo', v.muted); }
+}
+
+function ocultarTela(p, sid, ocultar) {
+  if (ocultar) ocultos.telas.add(sid);
+  else { ocultos.telas.delete(sid); ocultos.pessoas.delete(p.perfil.uid); }
+  salvarOcultos();
+  atualizarTile(p, sid);
+  atualizarVazio(); renderOcultas(); renderPessoas();
+  if (ocultar) toast(`Tela de ${p.perfil.nome} oculta só para você. Para ver de novo: “Mostrar”, acima das telas.`);
+}
+
+function ocultarPessoa(p, ocultar) {
+  if (ocultar) ocultos.pessoas.add(p.perfil.uid);
+  else {
+    ocultos.pessoas.delete(p.perfil.uid);
+    for (const sid of p.tiles.keys()) ocultos.telas.delete(sid);
+  }
+  salvarOcultos();
+  for (const sid of p.tiles.keys()) atualizarTile(p, sid);
+  atualizarVazio(); renderOcultas(); renderPessoas();
+}
+
+function renderOcultas() {
+  const ul = $('#lista-ocultas');
+  ul.replaceChildren();
+  for (const p of pares.values()) {
+    if (!p.tiles.size) continue;
+    const mostrar = (txt, fn) => {
+      const li = el('li');
+      li.append(avatar(p.perfil, 18), el('span', '', txt));
+      const b = el('button', 'fantasma', 'Mostrar'); b.type = 'button';
+      b.innerHTML = icone('eye') + ' Mostrar';
+      b.onclick = fn;
+      li.appendChild(b);
+      ul.appendChild(li);
+    };
+    if (ocultos.pessoas.has(p.perfil.uid)) {
+      mostrar(`Telas de ${p.perfil.nome}${p.tiles.size > 1 ? ` (${p.tiles.size})` : ''}`, () => ocultarPessoa(p, false));
+      continue;
+    }
+    for (const sid of p.tiles.keys()) {
+      if (!ocultos.telas.has(sid)) continue;
+      const info = infoTela(p, sid);
+      mostrar(`${p.perfil.nome} · ${info.rotulo || 'Tela'}`, () => ocultarTela(p, sid, false));
+    }
+  }
+  $('#ocultas').hidden = !ul.children.length;
+}
+
+function atualizarVazio() {
+  const todas = document.querySelectorAll('#telas .tile').length;
+  const visiveis = document.querySelectorAll('#telas .tile:not(.oculta)').length;
+  $('#vazio').hidden = visiveis > 0;
+  const tudoOculto = todas > 0 && visiveis === 0;
+  $('#vazio-titulo').textContent = tudoOculto ? 'Todas as telas estão ocultas para você.' : 'Ninguém está compartilhando ainda.';
+  $('#vazio-dica').innerHTML = tudoOculto ? 'Clique em <b>Mostrar</b> na faixa acima para ver de novo.'
+    : 'Copie o código da sala, mande para os amigos e clique em <b>Compartilhar tela</b>.';
 }
 
 // estatísticas de recepção (resolução, fps, taxa) de cada tela
@@ -1009,7 +1196,8 @@ function renderPessoas() {
     return li;
   };
   const meus = envios.size;
-  linha(perfil, meuId == null ? 'conectando…' : meus ? `● ao vivo${meus > 1 ? ' ×' + meus : ''}` : '', 'ok', ' (você)');
+  const meusOcultos = [...envios.values()].filter((e) => e.oculta).length;
+  linha(perfil, meuId == null ? 'conectando…' : meus ? (meusOcultos === meus ? 'oculta' : `● ao vivo${meus > 1 ? ' ×' + meus : ''}`) : '', meusOcultos === meus ? '' : 'ok', ' (você)');
   const nomes = { new: 'aguardando', connecting: 'conectando…', connected: 'conectado', disconnected: 'instável', failed: 'falhou (rede)', closed: '' };
   for (const p of pares.values()) {
     const cs = p.pc.connectionState;
@@ -1017,7 +1205,138 @@ function renderPessoas() {
     const txt = n && cs === 'connected' ? `● ao vivo${n > 1 ? ' ×' + n : ''}` : cs === 'new' ? '' : nomes[cs] || cs;
     const li = linha(p.perfil, txt, cs === 'connected' ? 'ok' : cs === 'failed' ? 'ruim' : '');
     if (cs === 'failed') li.title = 'A conexão direta falhou (NAT/firewall). Um servidor TURN resolve — veja o README.';
+    if (p.tiles.size) {
+      const oculto = ocultos.pessoas.has(p.perfil.uid);
+      const b = botao(oculto ? 'eye' : 'eye-off', oculto ? `Mostrar as telas de ${p.perfil.nome}` : `Ocultar as telas de ${p.perfil.nome} (só para você)`, 'fantasma icone-so b-ocultar-pessoa');
+      b.setAttribute('aria-pressed', String(oculto));
+      b.classList.toggle('ativo', oculto);
+      b.onclick = () => ocultarPessoa(p, !oculto);
+      li.appendChild(b);
+    }
   }
+}
+
+// ---------------- configurações ----------------
+
+let cfgAtual = null;
+async function abrirConfig() {
+  const dlg = $('#dlg-config');
+  await carregarConfig();
+  renderVersaoConfig(estadoApp.atualizacao);
+  api('atualizacao').then((r) => { if (r.estado) renderAtualizacao(r); }).catch(() => {});
+  if (!dlg.open) dlg.showModal();
+}
+
+async function carregarConfig() {
+  const r = await api('config').catch(() => ({}));
+  if (!r.metodos) { $('#cfg-captura-dica').textContent = 'Não consegui ler as configurações.'; return; }
+  cfgAtual = r;
+  const sel = $('#cfg-captura');
+  sel.replaceChildren();
+  for (const m of r.metodos) {
+    const o = el('option', '', m.nome + (m.id === r.capturaEmUso ? ' (em uso agora)' : ''));
+    o.value = m.id; sel.appendChild(o);
+  }
+  sel.value = r.captura;
+  const dica = () => { $('#cfg-captura-dica').textContent = r.metodos.find((m) => m.id === sel.value)?.descricao || ''; };
+  dica();
+  $('#cfg-reabrir').hidden = !r.precisaReabrir;
+  sel.onchange = async () => {
+    dica();
+    const res = await api('config', { captura: sel.value }).catch((e) => ({ erro: e.message }));
+    if (res.erro) { toast('Não consegui salvar: ' + res.erro); return; }
+    cfgAtual = res;
+    $('#cfg-reabrir').hidden = !res.precisaReabrir;
+    toast(res.precisaReabrir ? 'Método de captura salvo. Vale quando o Go Nate abrir de novo.' : 'Método de captura salvo.');
+  };
+}
+
+async function reabrirPrograma() {
+  if ((envios.size || pares.size) && !confirm('O Go Nate vai fechar e abrir de novo. Você sai da sala e o que estiver enviando para. Reabrir agora?')) return;
+  saindo = true;
+  $('#btn-reabrir').disabled = true;
+  toast('Reabrindo o Go Nate…', 10000);
+  await api('reiniciar', {}).catch(() => {});
+}
+
+// ---------------- atualização automática ----------------
+// O programa confere o latest.json da última release do GitHub ao abrir (em
+// segundo plano). Havendo versão nova, aparece o aviso com "Atualizar agora".
+
+function esperar(ms) { return new Promise((ok) => setTimeout(ok, ms)); }
+
+async function acompanharAtualizacao() {
+  for (let i = 0; i < 20; i++) {
+    const r = await api('atualizacao').catch(() => null);
+    if (r && r.estado && r.estado !== 'verificando') { renderAtualizacao(r); return; }
+    await esperar(3000);
+  }
+}
+
+function renderVersaoConfig(r) {
+  const atual = r?.atual || estadoApp.versao || '';
+  const txt = !r ? `Você está na versão ${atual}.`
+    : r.estado === 'verificando' ? `Versão ${atual}. Procurando atualização…`
+    : r.estado === 'desligada' ? `Versão ${atual}. Atualização automática desligada.`
+    : r.nova && r.estado !== 'pronta' ? `Versão ${atual}. A versão ${r.nova.versao} já está disponível.`
+    : r.estado === 'pronta' ? `Atualizado. Abrindo a versão nova…`
+    : `Versão ${atual}: é a mais nova.`;
+  $('#cfg-versao').textContent = txt;
+  $('#btn-cfg-atualizar').hidden = !(r?.nova && (r.estado === 'disponivel' || r.estado === 'erro'));
+}
+
+function renderAtualizacao(r) {
+  estadoApp.atualizacao = r;
+  renderVersaoConfig(r);
+  const box = $('#aviso-atualizacao');
+  const st = $('#aa-estado'), btn = $('#aa-atualizar');
+  if (!r.nova || r.estado === 'nenhuma' || r.estado === 'desligada') { box.hidden = true; return; }
+  const adiado = sessionStorage.getItem('gt-adiar') === r.nova.versao;
+  $('#aa-titulo').textContent = `Versão ${r.nova.versao} do Go Nate disponível`;
+  $('#aa-notas').textContent = r.nova.notas || `Você está na ${r.atual}.`;
+  st.hidden = true; st.classList.remove('erro');
+  btn.disabled = false; $('#aa-depois').hidden = false;
+  if (r.estado === 'baixando') {
+    st.hidden = false; st.textContent = 'Baixando e conferindo a versão nova…';
+    btn.disabled = true; $('#aa-depois').hidden = true;
+  } else if (r.estado === 'pronta') {
+    st.hidden = false; st.textContent = 'Pronto! Abrindo a versão nova…';
+    btn.disabled = true; $('#aa-depois').hidden = true;
+  } else if (r.estado === 'erro') {
+    st.hidden = false; st.classList.add('erro');
+    st.textContent = 'Não deu para atualizar: ' + (r.erro || 'erro desconhecido') + '. Nada foi trocado.';
+    btn.lastChild.textContent = ' Tentar de novo';
+  } else btn.lastChild.textContent = ' Atualizar agora';
+  box.hidden = adiado && r.estado === 'disponivel';
+}
+
+async function procurarAtualizacao() {
+  const b = $('#btn-procurar-atualizacao');
+  b.disabled = true;
+  $('#cfg-versao').textContent = 'Procurando atualização…';
+  const r = await api('verificar', {}).catch(() => null);
+  b.disabled = false;
+  if (!r || !r.estado) { $('#cfg-versao').textContent = 'Não consegui procurar agora.'; return; }
+  sessionStorage.removeItem('gt-adiar');
+  renderAtualizacao(r);
+  if (!r.nova) toast('Você já está na versão mais nova (ou sem internet agora).');
+}
+
+async function atualizarAgora() {
+  const nova = estadoApp.atualizacao?.nova?.versao || '';
+  const naSala = !$('#sala').hidden && (envios.size || pares.size);
+  if (naSala && !confirm(`Atualizar para a versão ${nova}? O Go Nate baixa a versão nova, fecha e abre de novo sozinho (uns segundos). Você sai da sala e o que estiver enviando para.`)) return;
+  renderAtualizacao({ ...(estadoApp.atualizacao || {}), estado: 'baixando' });
+  $('#btn-cfg-atualizar').disabled = true;
+  const r = await api('atualizar', {}).catch((e) => ({ erro: 'sem resposta do programa (' + e.message + ')' }));
+  $('#btn-cfg-atualizar').disabled = false;
+  if (r.erro) {
+    renderAtualizacao({ ...(estadoApp.atualizacao || {}), estado: 'erro', erro: r.erro });
+    return;
+  }
+  saindo = true;
+  for (const sid of [...envios.keys()]) pararEnvio(sid, false);
+  renderAtualizacao({ ...(estadoApp.atualizacao || {}), estado: 'pronta' });
 }
 
 // ---------------- chat ----------------
@@ -1059,8 +1378,13 @@ function mostrarChat(m, nova) {
 }
 
 window.addEventListener('beforeunload', () => { saindo = true; });
-// atalho: F11 = tela cheia da janela
-document.addEventListener('keydown', (e) => { if (e.key === 'F11') { e.preventDefault(); telaCheia(document.documentElement); } });
+// atalhos: F11 = tela cheia da janela inteira (ou sai da tela cheia); Esc sai
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'F11') {
+    e.preventDefault();
+    if (document.fullscreenElement) sairTelaCheia(); else telaCheia(document.documentElement);
+  } else if (e.key === 'Escape' && document.fullscreenElement) sairTelaCheia();
+});
 // para os testes automáticos
 window.__gt = { pares, envios, ligarSom, criarEnvio, publicarEnvio, pararEnvio, atualizarApps, get meuId() { return meuId; } };
 iniciar();
