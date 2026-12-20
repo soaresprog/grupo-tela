@@ -1,0 +1,1066 @@
+// Go Nate — cliente. Malha P2P: cada par de pessoas tem uma
+// RTCPeerConnection; cada coisa que alguém envia (uma tela, uma janela, uma
+// música) é um MediaStream próprio, com vídeo (se tiver) + uma faixa de som.
+// Negociação no padrão "perfect negotiation" (qualquer um pode enviar).
+'use strict';
+
+const $ = (s, r = document) => r.querySelector(s);
+const QUALIDADES = {
+  '720p30':  { w: 1280, h: 720,  fps: 30, kbps: 2500 },
+  '1080p30': { w: 1920, h: 1080, fps: 30, kbps: 4500 },
+  '1080p60': { w: 1920, h: 1080, fps: 60, kbps: 8000 },
+  '1440p60': { w: 2560, h: 1440, fps: 60, kbps: 12000 },
+};
+// cores de perfil (identificam a pessoa no chat e no avatar)
+const CORES = ['#ff6363', '#ffb35c', '#f5d65b', '#59d499', '#56c2ff', '#8f8cff', '#e07be0', '#e6e6e6'];
+const MAX_ENVIOS = 4;          // telas/janelas/músicas ao mesmo tempo por pessoa
+const TOKEN = new URLSearchParams(location.search).get('t') || sessionStorage.getItem('gt-token') || '';
+sessionStorage.setItem('gt-token', TOKEN);
+
+let cfgRTC = { iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] };
+let estadoApp = {};            // /api/estado
+let ws = null, meuId = null, saindo = false, jaConectou = false, tentativas = 0;
+let sala = null;               // { codigo, nome, permanente, url, anfitriao, texto }
+const pares = new Map();       // id -> par
+const envios = new Map();      // sid -> o que eu estou enviando
+let ctxAudio = null, workletPronto = null;
+let appsCache = [];            // apps tocando som (para os seletores)
+let chatNovas = 0;
+let perfil = carregarPerfil();
+
+// ---------------- utilidades ----------------
+
+function toast(msg, ms = 4000) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => (t.hidden = true), ms);
+}
+function enviar(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+function podeCompartilhar() { return !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia); }
+async function api(caminho, corpo) {
+  const r = await fetch('/api/' + caminho, {
+    method: corpo ? 'POST' : 'GET',
+    headers: { 'X-GT-Token': TOKEN, 'Content-Type': 'application/json' },
+    body: corpo ? JSON.stringify(corpo) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  return { status: r.status, ...j };
+}
+function el(tag, cls, txt) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (txt != null) e.textContent = txt;
+  return e;
+}
+function botao(icn, titulo, cls = 'fantasma icone-so') {
+  const b = el('button', cls);
+  b.type = 'button'; b.title = titulo; b.setAttribute('aria-label', titulo);
+  b.innerHTML = icone(icn);
+  return b;
+}
+function hora(ms) { return new Date(ms).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }); }
+async function copiar(txt, msg) {
+  try { await navigator.clipboard.writeText(txt); toast(msg); }
+  catch { prompt('Copie o código:', txt); }
+}
+
+// ---------------- perfil (identidade sem conta) ----------------
+// Cada aparelho gera o próprio identificador e guarda aqui (localStorage do
+// programa). O servidor usa esse id para reconhecer a mesma pessoa que
+// reconecta; o IP não é usado (muda e pode ser dividido por várias pessoas).
+
+function novoUID() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const h = [...crypto.getRandomValues(new Uint8Array(16))].map((x) => x.toString(16).padStart(2, '0')).join('');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+function carregarPerfil() {
+  let p = {};
+  try { p = JSON.parse(localStorage.getItem('gt-perfil') || '{}') || {}; } catch {}
+  if (!/^[A-Za-z0-9-]{8,64}$/.test(p.uid || '')) p.uid = novoUID();
+  p.nome = (p.nome || localStorage.getItem('gt-nome') || '').slice(0, 32);
+  if (!CORES.includes(p.cor)) p.cor = CORES[parseInt(p.uid.replace(/-/g, '').slice(0, 6), 16) % CORES.length];
+  if (typeof p.foto !== 'string' || !p.foto.startsWith('data:image/')) p.foto = '';
+  localStorage.setItem('gt-perfil', JSON.stringify(p));
+  return p;
+}
+function salvarPerfil() {
+  localStorage.setItem('gt-perfil', JSON.stringify(perfil));
+  renderPerfil();
+  if (meuId != null) { enviar({ t: 'perfil', perfil }); renderPessoas(); }
+}
+function avatar(p, tam) {
+  const d = el('span', 'avatar');
+  d.style.background = p?.cor || '#9c9c9d';
+  if (p?.foto && /^data:image\/(jpeg|png|webp);base64,/.test(p.foto)) {
+    const img = new Image(); img.alt = ''; img.src = p.foto; d.appendChild(img);
+  } else d.textContent = ((p?.nome || '?').trim()[0] || '?').toUpperCase();
+  if (tam) { d.style.width = d.style.height = tam + 'px'; d.style.fontSize = Math.round(tam * 0.42) + 'px'; }
+  return d;
+}
+function renderPerfil() {
+  $('#avatar-perfil').replaceChildren(avatar(perfil, 80));
+  $('#meu-uid').textContent = perfil.uid.slice(0, 8);
+  $('#btn-tirar-foto').hidden = !perfil.foto;
+  const cores = $('#cores');
+  if (!cores.children.length) {
+    for (const c of CORES) {
+      const b = el('button', 'cor');
+      b.type = 'button'; b.style.background = c; b.dataset.cor = c;
+      b.setAttribute('role', 'radio'); b.setAttribute('aria-label', 'Cor ' + c);
+      b.onclick = () => { perfil.cor = c; salvarPerfil(); };
+      cores.appendChild(b);
+    }
+  }
+  for (const b of cores.children) b.setAttribute('aria-checked', String(b.dataset.cor === perfil.cor));
+}
+// Foto: recorta no meio, reduz para 128×128 e guarda como JPEG (~5–15 KB).
+async function usarFoto(arquivo) {
+  if (!arquivo || !arquivo.type.startsWith('image/')) return;
+  const url = URL.createObjectURL(arquivo);
+  try {
+    const img = new Image();
+    await new Promise((ok, erro) => { img.onload = ok; img.onerror = erro; img.src = url; });
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const s = Math.min(img.naturalWidth, img.naturalHeight);
+    c.getContext('2d').drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, 128, 128);
+    let q = 0.85, d;
+    do { d = c.toDataURL('image/jpeg', q); q -= 0.1; } while (d.length > 45000 && q > 0.3);
+    perfil.foto = d;
+    salvarPerfil();
+  } catch { toast('Não consegui abrir essa imagem.'); }
+  finally { URL.revokeObjectURL(url); }
+}
+
+// ---------------- código da sala ----------------
+// Código = "<endereço>-<SALA>".
+//  · túnel:      palavras-do-tunel-K7Q2XM  -> wss://palavras-do-tunel.trycloudflare.com/ws?sala=K7Q2XM
+//  · rede local: 192.168.1.8:8790-K7Q2XM   -> ws://192.168.1.8:8790/ws?sala=K7Q2XM
+function lerCodigo(txt) {
+  txt = String(txt || '').trim().replace(/^[a-z]+:\/\//i, '').replace(/\s+/g, '').replace(/\/+$/, '');
+  const i = txt.lastIndexOf('-');
+  if (i < 1) return null;
+  let base = txt.slice(0, i).replace(/\.trycloudflare\.com$/i, '');
+  const codigo = txt.slice(i + 1).toUpperCase();
+  if (!/^[A-Z0-9]{4,12}$/.test(codigo)) return null;
+  if (/[.:]/.test(base)) {
+    if (!/^[\w.-]+(:\d+)?$/.test(base)) return null;
+    if (!/:\d+$/.test(base)) base += ':8790';
+    return { url: `ws://${base}/ws?sala=${codigo}`, codigo, texto: `${base}-${codigo}` };
+  }
+  if (!/^[a-z0-9-]+$/i.test(base)) return null;
+  base = base.toLowerCase();
+  return { url: `wss://${base}.trycloudflare.com/ws?sala=${codigo}`, codigo, texto: `${base}-${codigo}` };
+}
+function codigoCompleto(codigo) {
+  const h = estadoApp.hospedagem;
+  return h ? `${h.endereco}-${codigo}` : '';
+}
+
+// ---------------- tela inicial ----------------
+
+async function iniciar() {
+  pintarIcones();
+  renderPerfil();
+  $('#nome').value = perfil.nome;
+  $('#nome').oninput = () => { perfil.nome = $('#nome').value.slice(0, 32); salvarPerfil(); };
+  $('#btn-foto').onclick = $('#btn-foto2').onclick = () => $('#arquivo-foto').click();
+  $('#arquivo-foto').onchange = (e) => { usarFoto(e.target.files[0]); e.target.value = ''; };
+  $('#btn-tirar-foto').onclick = () => { perfil.foto = ''; salvarPerfil(); };
+
+  const aviso = sessionStorage.getItem('gt-aviso');
+  if (aviso) { $('#aviso-inicio').textContent = aviso; sessionStorage.removeItem('gt-aviso'); }
+
+  $('#btn-entrar').onclick = () => entrarComCodigo($('#codigo').value);
+  $('#codigo').onkeydown = (e) => { if (e.key === 'Enter') entrarComCodigo($('#codigo').value); };
+  $('#btn-criar').onclick = criarRapida;
+  $('#btn-nova-fixa').onclick = () => { $('#form-fixa').hidden = false; $('#fixa-nome').focus(); };
+  $('#btn-cancelar-fixa').onclick = () => { $('#form-fixa').hidden = true; };
+  $('#form-fixa').onsubmit = (e) => { e.preventDefault(); criarFixa(); };
+
+  $('#btn-copiar').onclick = () => copiar($('#sala-codigo').textContent, 'Código copiado. Mande para os amigos!');
+  $('#btn-sair').onclick = sairDaSala;
+  $('#btn-compartilhar').onclick = compartilharTela;
+  $('#btn-musica').onclick = tocarMusica;
+  $('#btn-chat').onclick = () => abrirChat($('#chat').hidden);
+  $('#btn-fechar-chat').onclick = () => abrirChat(false);
+  $('#chat-form').onsubmit = (e) => {
+    e.preventDefault();
+    const t = $('#chat-texto').value.trim();
+    if (!t) return;
+    if (!ws || ws.readyState !== 1) { toast('Sem conexão com a sala agora.'); return; }
+    enviar({ t: 'chat', texto: t });
+    $('#chat-texto').value = '';
+  };
+  for (const b of document.querySelectorAll('.btn-atualizar-apps')) b.onclick = () => atualizarApps(true);
+
+  fetch('/config.json').then((r) => r.json()).then((c) => (cfgRTC = c)).catch(() => {});
+  await atualizarInicio();
+  $('#versao').textContent = estadoApp.versao ? 'v' + estadoApp.versao : '';
+
+  // a janela foi recarregada com uma sala aberta: volta para ela
+  const salva = sessionStorage.getItem('gt-sala');
+  if (salva && perfil.nome) { try { return abrirSala(JSON.parse(salva)); } catch {} }
+  (perfil.nome ? $('#codigo') : $('#nome')).focus();
+  setInterval(() => { if (!$('#inicio').hidden) atualizarInicio(); }, 4000);
+}
+
+async function atualizarInicio() {
+  estadoApp = await api('estado').catch(() => ({})) || {};
+  renderHospedagem();
+  renderSalas();
+}
+
+function renderHospedagem() {
+  const h = estadoApp.hospedagem, box = $('#hospedagem');
+  box.replaceChildren();
+  const ponto = el('span', 'ponto' + (h ? ' ligado' : ''));
+  box.appendChild(ponto);
+  if (h) {
+    box.appendChild(el('span', '', h.modo === 'lan' ? `Salas abertas na rede local (${h.endereco})` : 'Salas abertas pela internet'));
+    const b = el('button', 'fantasma', 'Parar');
+    b.type = 'button'; b.title = 'Fecha o acesso dos amigos às salas deste PC';
+    b.onclick = async () => {
+      if (estadoApp.pessoas && !confirm('Quem está nas salas deste PC vai cair. Parar mesmo?')) return;
+      await api('parar', {}); atualizarInicio();
+    };
+    box.appendChild(b);
+  } else {
+    box.appendChild(el('span', '', 'Salas deste PC fechadas para os amigos'));
+    const b1 = el('button', 'fantasma', 'Abrir pela internet'); b1.type = 'button';
+    b1.onclick = () => hospedar('internet').then(atualizarInicio);
+    const b2 = el('button', 'fantasma', 'Só rede local'); b2.type = 'button';
+    b2.onclick = () => hospedar('lan').then(atualizarInicio);
+    box.append(b1, b2);
+  }
+}
+
+function renderSalas() {
+  const ul = $('#lista-salas');
+  ul.replaceChildren();
+  const salas = estadoApp.salas || [];
+  $('#sem-salas').hidden = salas.length > 0;
+  for (const s of salas) {
+    const li = el('li');
+    li.dataset.codigo = s.codigo;
+    const ic = el('span', 'avatar'); ic.style.background = 'var(--graphite)'; ic.style.color = 'var(--ash)';
+    ic.innerHTML = icone(s.permanente ? 'pin' : 'hash');
+    const info = el('div', 'sala-info');
+    info.appendChild(el('b', '', s.nome));
+    const pessoas = s.pessoas ? ` · ${s.pessoas} na sala (${s.nomes.join(', ')})` : ' · vazia';
+    info.appendChild(el('span', 'mono', (s.permanente ? 'fixa · ' : 'rápida · ') + s.codigo + pessoas));
+    const entrar = el('button', 'primario', 'Entrar'); entrar.type = 'button';
+    entrar.onclick = () => entrarMinhaSala(s);
+    const cop = botao('copy', 'Copiar o código para os amigos');
+    cop.onclick = () => {
+      const c = codigoCompleto(s.codigo);
+      if (!c) { toast('Abra as salas pela internet ou na rede local (lá em cima) para ter o código dos amigos.'); return; }
+      copiar(c, 'Código copiado.');
+    };
+    const apagar = botao('trash', s.permanente ? 'Apagar a sala fixa' : 'Encerrar a sala', 'fantasma icone-so perigo');
+    apagar.onclick = async () => {
+      if (!confirm(s.permanente ? `Apagar a sala fixa “${s.nome}”? O código deixa de funcionar.` : `Encerrar a sala “${s.nome}”?`)) return;
+      await api('apagar', { codigo: s.codigo }); atualizarInicio();
+    };
+    li.append(ic, info, entrar, cop, apagar);
+    ul.appendChild(li);
+  }
+}
+
+function pegarNome() {
+  perfil.nome = $('#nome').value.trim().slice(0, 32);
+  if (!perfil.nome) { $('#aviso-inicio').textContent = 'Digite seu nome no perfil.'; $('#nome').focus(); return false; }
+  salvarPerfil();
+  $('#aviso-inicio').textContent = '';
+  return true;
+}
+
+function carregando(msg) {
+  const c = $('#carregando');
+  c.hidden = !msg; c.textContent = msg || '';
+  for (const b of document.querySelectorAll('#inicio button')) b.disabled = !!msg;
+}
+
+// hospedar: deixa as salas deste PC acessíveis aos amigos.
+async function hospedar(modo, baixar = false) {
+  carregando(modo === 'internet' ? 'Abrindo as salas na internet… (pode levar uns 20 segundos)' : 'Abrindo as salas na rede local…');
+  try {
+    const r = await api('hospedar', { modo, baixar });
+    if (r.precisaBaixar) {
+      carregando('');
+      if (confirm('Para abrir a sala pela internet o Go Nate precisa baixar o "cloudflared" ' +
+                  '(programa oficial e gratuito da Cloudflare, uns 40 MB). Só na primeira vez. Baixar agora?'))
+        return hospedar(modo, true);
+      return false;
+    }
+    if (r.erro) throw new Error(r.erro);
+    localStorage.setItem('gt-modo', modo);
+    estadoApp.hospedagem = r;
+    return true;
+  } catch (e) {
+    $('#aviso-inicio').textContent = 'Não consegui abrir as salas para os amigos: ' + e.message;
+    return false;
+  } finally { carregando(''); }
+}
+async function garantirHospedagem() {
+  if (estadoApp.hospedagem) return true;
+  return hospedar(localStorage.getItem('gt-modo') || 'internet');
+}
+
+async function criarRapida() {
+  if (!pegarNome()) return;
+  const aberto = await garantirHospedagem();
+  const r = await api('sala', { permanente: false });
+  if (r.erro) { $('#aviso-inicio').textContent = r.erro; return; }
+  await atualizarInicio();
+  abrirSala({ codigo: r.codigo, nome: r.nome, permanente: false, anfitriao: true, url: `${estadoApp.local}?sala=${r.codigo}` });
+  if (!aberto) toast('A sala abriu só neste PC: os amigos ainda não conseguem entrar.', 7000);
+}
+
+async function criarFixa() {
+  const r = await api('sala', { nome: $('#fixa-nome').value, codigo: $('#fixa-codigo').value, permanente: true });
+  if (r.erro) { $('#aviso-inicio').textContent = r.erro; return; }
+  $('#form-fixa').hidden = true; $('#fixa-nome').value = ''; $('#fixa-codigo').value = '';
+  $('#aviso-inicio').textContent = '';
+  toast(`Sala fixa “${r.nome}” criada (código ${r.codigo}). Ela fica salva mesmo vazia.`, 6000);
+  atualizarInicio();
+}
+
+async function entrarMinhaSala(s) {
+  if (!pegarNome()) return;
+  const aberto = await garantirHospedagem();
+  await atualizarInicio();
+  abrirSala({ codigo: s.codigo, nome: s.nome, permanente: s.permanente, anfitriao: true, url: `${estadoApp.local}?sala=${s.codigo}` });
+  if (!aberto) toast('A sala abriu só neste PC: os amigos ainda não conseguem entrar.', 7000);
+}
+
+function entrarComCodigo(txt) {
+  if (!pegarNome()) return;
+  const c = lerCodigo(txt);
+  if (!c) { $('#aviso-inicio').textContent = 'Código inválido. Ele tem este formato: palavras-separadas-por-traço-ABC123'; $('#codigo').focus(); return; }
+  abrirSala({ codigo: c.codigo, nome: '', permanente: false, anfitriao: false, url: c.url, texto: c.texto });
+}
+
+function abrirSala(s) {
+  sala = s;
+  sessionStorage.setItem('gt-sala', JSON.stringify(s));
+  $('#inicio').hidden = true;
+  $('#sala').hidden = false;
+  renderCabecalhoSala();
+  if (!podeCompartilhar()) {
+    $('#btn-compartilhar').disabled = true;
+    $('#btn-compartilhar').title = 'Este sistema não permite capturar a tela.';
+  }
+  conectar();
+  renderPessoas();
+}
+
+function renderCabecalhoSala() {
+  const codigo = sala.anfitriao ? (codigoCompleto(sala.codigo) || sala.codigo) : sala.texto;
+  $('#sala-nome').textContent = sala.nome || 'Sala';
+  $('#sala-codigo').textContent = codigo;
+  $('#sala-fixa').hidden = !sala.permanente;
+  const h = estadoApp.hospedagem;
+  $('#sala-modo').textContent = !sala.anfitriao ? '' : !h ? '· só neste PC (abra para os amigos na tela inicial)'
+    : h.modo === 'lan' ? '· sua sala, rede local' : '· sua sala, pela internet';
+  $('#btn-sair').lastElementChild.textContent = sala.anfitriao && !sala.permanente ? 'Encerrar sala' : 'Sair';
+  document.title = (sala.nome ? sala.nome + ' — ' : '') + 'Go Nate';
+}
+
+async function sairDaSala() {
+  if (sala.anfitriao && !sala.permanente) {
+    if (pares.size && !confirm('Encerrar a sala? Todo mundo será desconectado.')) return;
+    saindo = true;
+    await api('apagar', { codigo: sala.codigo }).catch(() => {});
+  }
+  voltarInicio();
+}
+
+function voltarInicio(aviso) {
+  saindo = true;
+  for (const sid of [...envios.keys()]) pararEnvio(sid, false);
+  if (aviso) sessionStorage.setItem('gt-aviso', aviso);
+  sessionStorage.removeItem('gt-sala');
+  try { ws && ws.close(); } catch {}
+  location.href = '/?t=' + TOKEN;
+}
+
+// ---------------- sinalização ----------------
+
+function conectar() {
+  const este = new WebSocket(sala.url);
+  ws = este;
+  este.onopen = () => este.send(JSON.stringify({ t: 'ola', perfil }));
+  este.onmessage = (e) => { if (este === ws) tratar(JSON.parse(e.data)); };
+  este.onclose = (e) => {
+    if (este !== ws) return;   // conexão antiga, já substituída
+    for (const id of [...pares.keys()]) fecharPar(id);
+    meuId = null;
+    renderPessoas();
+    if (saindo) return;
+    if (e.code === 1001) return voltarInicio('A sala foi fechada.');
+    if (e.code === 1008 && e.reason && e.reason !== 'recusado') return voltarInicio('Você saiu desta sala: ' + e.reason + '.');
+    tentativas++;
+    if (!jaConectou && tentativas >= 6)
+      return voltarInicio('Não encontrei a sala. Confira o código (o endereço muda cada vez que quem hospeda abre o programa).');
+    if (jaConectou && tentativas >= 30) return voltarInicio('A conexão com a sala caiu.');
+    if (jaConectou) toast('Conexão com a sala caiu, reconectando…');
+    setTimeout(conectar, 2000);
+  };
+}
+
+function tratar(m) {
+  switch (m.t) {
+    case 'bemvindo':
+      meuId = m.id; jaConectou = true; tentativas = 0;
+      if (m.sala) { sala.nome = m.sala.nome; sala.permanente = m.sala.permanente; sessionStorage.setItem('gt-sala', JSON.stringify(sala)); renderCabecalhoSala(); }
+      for (const p of m.pares) criarPar(p.id, p.perfil, p.estado);
+      $('#chat-lista').replaceChildren();
+      for (const c of m.chat || []) mostrarChat(c, false);
+      enviarEstado();
+      renderPessoas();
+      break;
+    case 'entrou':
+      criarPar(m.id, m.perfil, null);
+      toast(`${m.perfil.nome} entrou na sala`);
+      renderPessoas();
+      break;
+    case 'saiu': {
+      const p = pares.get(m.id);
+      if (p) toast(`${p.perfil.nome} saiu`);
+      fecharPar(m.id);
+      renderPessoas();
+      break;
+    }
+    case 'estado': {
+      const p = pares.get(m.de);
+      if (!p) break;
+      p.estado = m.dados;
+      const telas = Array.isArray(m.dados?.telas) ? m.dados.telas : null;
+      for (const sid of [...p.tiles.keys()]) {
+        if (telas && !telas.some((t) => t.sid === sid)) removerTile(p, sid);
+        else atualizarTile(p, sid);
+      }
+      renderPessoas();
+      break;
+    }
+    case 'perfil': {
+      if (m.de === meuId) break;
+      const p = pares.get(m.de);
+      if (!p) break;
+      p.perfil = m.perfil;
+      for (const sid of p.tiles.keys()) atualizarTile(p, sid);
+      renderPessoas();
+      break;
+    }
+    case 'chat':
+      mostrarChat(m.msg, true);
+      break;
+    case 'sinal':
+      aoSinal(m.de, m.dados);
+      break;
+    case 'erro':
+      saindo = true;
+      voltarInicio(m.msg);
+      break;
+  }
+}
+
+// ---------------- conexões P2P ----------------
+
+// Opus em estéreo e com taxa alta (o padrão do WebRTC é mono, ruim para música).
+function opusEstereo(sdp) {
+  const m = sdp.match(/a=rtpmap:(\d+) opus\/48000\/2/i);
+  if (!m) return sdp;
+  return sdp.replace(new RegExp(`a=fmtp:${m[1]} ([^\\r\\n]*)`), (linha, prm) =>
+    /stereo=1/.test(prm) ? linha : `a=fmtp:${m[1]} ${prm};stereo=1;sprop-stereo=1;maxaveragebitrate=256000`);
+}
+
+function criarPar(id, pf, estado) {
+  if (pares.has(id)) return;
+  const pc = new RTCPeerConnection(cfgRTC);
+  const p = { id, perfil: pf, estado, pc, polite: meuId > id, fazendoOferta: false, ignorarOferta: false,
+              senders: new Map(), tiles: new Map() };
+  pares.set(id, p);
+
+  pc.onnegotiationneeded = async () => {
+    try {
+      p.fazendoOferta = true;
+      const oferta = await pc.createOffer();
+      if (pc.signalingState !== 'stable') return;
+      await pc.setLocalDescription({ type: 'offer', sdp: opusEstereo(oferta.sdp) });
+      enviar({ t: 'sinal', para: id, dados: { desc: pc.localDescription } });
+    } catch (e) { console.error('oferta', e); }
+    finally { p.fazendoOferta = false; }
+  };
+  pc.onicecandidate = ({ candidate }) => { if (candidate) enviar({ t: 'sinal', para: id, dados: { cand: candidate } }); };
+  pc.ontrack = ({ track, streams }) => mostrarRemoto(p, streams[0], track);
+  pc.onconnectionstatechange = () => {
+    if (pc.connectionState === 'failed') pc.restartIce();
+    renderPessoas();
+  };
+  for (const e of envios.values()) adicionarEnvioAoPar(p, e);
+}
+
+async function aoSinal(de, { desc, cand } = {}) {
+  const p = pares.get(de);
+  if (!p) return;
+  const pc = p.pc;
+  try {
+    if (desc) {
+      const colisao = desc.type === 'offer' && (p.fazendoOferta || pc.signalingState !== 'stable');
+      p.ignorarOferta = !p.polite && colisao;
+      if (p.ignorarOferta) return;
+      await pc.setRemoteDescription(desc);
+      if (desc.type === 'offer') {
+        const resp = await pc.createAnswer();
+        await pc.setLocalDescription({ type: 'answer', sdp: opusEstereo(resp.sdp) });
+        enviar({ t: 'sinal', para: de, dados: { desc: pc.localDescription } });
+      }
+      for (const e of envios.values()) aplicarBitrate(p, e);
+    } else if (cand) {
+      try { await pc.addIceCandidate(cand); }
+      catch (e) { if (!p.ignorarOferta) throw e; }
+    }
+  } catch (e) { console.error('sinal', e); }
+}
+
+function fecharPar(id) {
+  const p = pares.get(id);
+  if (!p) return;
+  for (const sid of [...p.tiles.keys()]) removerTile(p, sid);
+  try { p.pc.close(); } catch {}
+  pares.delete(id);
+}
+
+// ---------------- áudio (som de um app, do PC inteiro ou nenhum) ----------------
+// Todo envio tem uma faixa de som vinda de um nó do grafo de áudio. Trocar o
+// app de origem é só religar o grafo: a faixa WebRTC continua a mesma.
+
+function audio() {
+  if (!ctxAudio) ctxAudio = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+  if (ctxAudio.state === 'suspended') ctxAudio.resume().catch(() => {});
+  return ctxAudio;
+}
+function garantirWorklet() {
+  if (!workletPronto) workletPronto = audio().audioWorklet.addModule('pcm-worklet.js');
+  return workletPronto;
+}
+
+async function atualizarApps(mostrar) {
+  const r = await api('audio/apps').catch(() => ({}));
+  appsCache = r.apps || [];
+  estadoApp.audioDisponivel = !!r.disponivel;
+  if (mostrar) {
+    preencherSomTela();
+    renderApps();
+    for (const e of envios.values()) if (e.seletor) preencherSelectSom(e.seletor, e.somValor, { pc: e.tipo !== 'musica' && estadoApp.sistema !== 'windows' });
+  }
+  if (r.erro) console.warn('apps de áudio:', r.erro);
+  return appsCache;
+}
+
+function nomeDoSom(valor) {
+  if (!valor) return '';
+  if (valor === 'pc') return 'som do PC inteiro';
+  const a = appsCache.find((x) => x.id === valor);
+  return a ? a.nome : valor.replace(/^app:/, '').replace(/^pid:/, 'programa ');
+}
+
+function preencherSelectSom(sel, atual, { auto = false, pc = true } = {}) {
+  sel.replaceChildren();
+  const opc = (v, t) => { const o = el('option', '', t); o.value = v; sel.appendChild(o); return o; };
+  if (auto) opc('auto', 'Automático: só o som do programa da janela');
+  opc('', 'Sem som');
+  const ids = new Set();
+  if (estadoApp.audioDisponivel !== false) {
+    for (const a of appsCache) {
+      ids.add(a.id);
+      opc(a.id, `${a.tocando ? '● ' : ''}Só o ${a.nome}${a.detalhe ? ' — ' + a.detalhe : ''}`);
+    }
+  }
+  if (atual && atual.startsWith('app:') || atual && atual.startsWith('pid:')) {
+    if (!ids.has(atual)) opc(atual, 'Só o ' + nomeDoSom(atual));
+  }
+  if (pc) opc('pc', 'Som do PC inteiro (tudo que toca)');
+  sel.value = atual ?? '';
+  if (sel.value !== (atual ?? '')) sel.value = '';
+}
+
+// Linux, "som do PC inteiro": usa o "Monitor de …" da saída de som.
+async function faixaMonitor() {
+  const tmp = await navigator.mediaDevices.getUserMedia({ audio: true });
+  tmp.getTracks().forEach((t) => t.stop());
+  const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audioinput');
+  const mon = devs.find((d) => /monitor/i.test(d.label));
+  if (!mon) throw new Error('não achei o “Monitor de …” da saída de som');
+  const s = await navigator.mediaDevices.getUserMedia({ audio: {
+    deviceId: { exact: mon.deviceId }, echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2 } });
+  return s.getAudioTracks()[0];
+}
+
+function desligarSom(e) {
+  if (e.fonte) { try { e.fonte.fechar(); } catch {} }
+  e.fonte = null;
+}
+
+// ligarSom liga a origem escolhida na faixa de som do envio.
+async function ligarSom(e, valor, faixaSistema) {
+  desligarSom(e);
+  e.somValor = valor || '';
+  e.somNome = nomeDoSom(valor);
+  if (!valor) return;
+  const ctx = audio();
+  if (valor === 'pc') {
+    const track = faixaSistema || await faixaMonitor();
+    const src = ctx.createMediaStreamSource(new MediaStream([track]));
+    src.connect(e.destino);
+    e.fonte = { fechar() { src.disconnect(); track.stop(); } };
+    return;
+  }
+  await garantirWorklet();
+  const no = new AudioWorkletNode(ctx, 'fonte-pcm', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
+  no.connect(e.destino);
+  const sock = new WebSocket(`ws://${location.host}/pcm?t=${encodeURIComponent(TOKEN)}&id=${encodeURIComponent(valor)}`);
+  sock.binaryType = 'arraybuffer';
+  const f = { fechado: false, recebeu: 0, fechar() { f.fechado = true; try { sock.close(); } catch {} no.disconnect(); } };
+  sock.onmessage = (m) => { f.recebeu++; no.port.postMessage(m.data, [m.data]); };
+  sock.onclose = () => {
+    if (f.fechado || e.fonte !== f) return;
+    toast(`O som de ${e.somNome} parou de chegar${f.recebeu ? '' : ' (não consegui capturar esse programa)'}.`, 6000);
+  };
+  e.fonte = f;
+}
+
+// Windows: descobre o programa dono da janela escolhida (o Chromium põe o
+// identificador da janela, HWND, no rótulo/deviceId da faixa: "window:123:0").
+async function somDaJanela(v) {
+  if (estadoApp.sistema !== 'windows') return '';
+  const st = v.getSettings ? v.getSettings() : {};
+  if (st.displaySurface && st.displaySurface !== 'window') return '';
+  const m = `${v.label} ${st.deviceId || ''}`.match(/window:(\d+)/);
+  if (!m) return null;
+  const r = await api('audio/janela?hwnd=' + m[1]).catch(() => ({}));
+  return r.id || null;
+}
+
+// ---------------- enviar (telas, janelas, música) ----------------
+
+function criarEnvio(tipo, video, rotulo, q, modo, codec) {
+  const ctx = audio();
+  const destino = ctx.createMediaStreamDestination();
+  destino.channelCount = 2;
+  const faixas = [video, destino.stream.getAudioTracks()[0]].filter(Boolean);
+  const stream = new MediaStream(faixas);
+  return { sid: stream.id, tipo, rotulo, stream, video, destino, q, qualidade: '', modo, codec, fonte: null, somValor: '', somNome: '' };
+}
+
+function proximoRotulo(base) {
+  const usados = new Set([...envios.values()].map((e) => e.rotulo));
+  if (!usados.has(base)) return base;
+  for (let i = 2; ; i++) if (!usados.has(`${base} ${i}`)) return `${base} ${i}`;
+}
+
+function abrirDialogo(dlg) {
+  return new Promise((ok) => {
+    dlg.returnValue = '';
+    dlg.addEventListener('close', () => ok(dlg.returnValue === 'ok'), { once: true });
+    dlg.showModal();
+  });
+}
+
+function preencherSomTela() {
+  const win = estadoApp.sistema === 'windows';
+  const lembrado = localStorage.getItem('gt-som') ?? (win ? 'auto' : '');
+  preencherSelectSom($('#som-tela'), lembrado, { auto: win, pc: true });
+  $('#dica-som').textContent = estadoApp.audioDisponivel === false
+    ? 'Este PC não permite pegar o som de um programa só (precisa do PipeWire no Linux ou do Windows 10 versão 2004 ou mais novo).'
+    : win ? 'Automático: se você escolher uma janela, vai só o som do programa dela. Na tela inteira não existe “um programa”: escolha o app aqui ou o som do PC inteiro.'
+      : 'No Linux o seletor do KDE não diz de qual programa é a janela, então escolha aqui o app cujo som vai junto (● = tocando agora). Dá para trocar depois em “Você está enviando”.';
+}
+
+async function compartilharTela() {
+  if (envios.size >= MAX_ENVIOS) { toast(`Dá para enviar até ${MAX_ENVIOS} coisas ao mesmo tempo. Pare uma antes.`); return; }
+  audio();
+  await atualizarApps(false);
+  preencherSomTela();
+  if (!(await abrirDialogo($('#dlg-tela')))) return;
+  const qn = $('#qualidade').value, q = QUALIDADES[qn], modo = $('#modo').value, som = $('#som-tela').value;
+  localStorage.setItem('gt-som', som);
+  let tela;
+  try {
+    tela = await navigator.mediaDevices.getDisplayMedia({
+      video: { width: { max: q.w }, height: { max: q.h }, frameRate: { ideal: q.fps, max: q.fps } },
+      audio: som === 'pc' ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false } : false,
+      systemAudio: som === 'pc' ? 'include' : 'exclude', selfBrowserSurface: 'exclude', surfaceSwitching: 'include',
+    });
+  } catch (e) {
+    if (e.name !== 'NotAllowedError') toast('Não foi possível capturar a tela: ' + e.message, 6000);
+    return;
+  }
+  const v = tela.getVideoTracks()[0];
+  v.contentHint = modo;
+  const st = v.getSettings ? v.getSettings() : {};
+  const tipoSup = { monitor: 'Tela inteira', window: 'Janela', browser: 'Aba' }[st.displaySurface] || 'Tela';
+  const humano = v.label && !/^(screen|window|web-contents|pipewire)[:\s]/i.test(v.label) && v.label.length < 60 ? v.label : '';
+  const e = criarEnvio('tela', v, proximoRotulo(humano || tipoSup), q, modo, $('#codec').value);
+  e.qualidade = qn;
+
+  let valor = som, sistema = tela.getAudioTracks()[0] || null;
+  if (som === 'auto') {
+    valor = await somDaJanela(v);
+    if (valor === null) { valor = ''; toast('Não consegui descobrir o programa da janela. Escolha o som em “Você está enviando”.', 7000); }
+    else if (!valor && st.displaySurface === 'monitor') toast('Tela inteira: escolha em “Você está enviando” o app cujo som vai junto.', 7000);
+  }
+  if (som === 'pc' && !sistema && estadoApp.sistema === 'windows') {
+    valor = ''; toast('O Windows só manda o som do PC inteiro quando você compartilha a tela inteira.', 7000);
+  }
+  try { await ligarSom(e, valor, sistema); }
+  catch (err) { toast('Som não ligado: ' + err.message, 6000); e.somValor = ''; e.somNome = ''; }
+  v.onended = () => pararEnvio(e.sid);
+  publicarEnvio(e);
+}
+
+async function tocarMusica() {
+  if (envios.size >= MAX_ENVIOS) { toast(`Dá para enviar até ${MAX_ENVIOS} coisas ao mesmo tempo. Pare uma antes.`); return; }
+  audio();
+  const dlg = $('#dlg-musica');
+  $('#btn-tocar').disabled = true;
+  const promessa = abrirDialogo(dlg);
+  await atualizarApps(false);
+  renderApps();
+  if (!(await promessa)) return;
+  const escolhido = $('#lista-apps input:checked')?.value;
+  if (!escolhido) return;
+  const app = appsCache.find((a) => a.id === escolhido);
+  const e = criarEnvio('musica', null, proximoRotulo('Música'), null, null, null);
+  try { await ligarSom(e, escolhido); }
+  catch (err) { toast('Não consegui pegar o som: ' + err.message, 6000); return; }
+  e.somNome = app ? app.nome : nomeDoSom(escolhido);
+  publicarEnvio(e);
+  toast(`Tocando o som do ${e.somNome} na sala.`);
+}
+
+function renderApps() {
+  const ul = $('#lista-apps');
+  const atual = $('#lista-apps input:checked')?.value;
+  ul.replaceChildren();
+  const apps = estadoApp.audioDisponivel === false ? [] : appsCache;
+  $('#apps-vazio').hidden = apps.length > 0;
+  $('#apps-vazio').textContent = estadoApp.audioDisponivel === false
+    ? 'Este PC não permite pegar o som de um programa só (precisa do PipeWire no Linux ou do Windows 10 versão 2004 ou mais novo).'
+    : 'Nenhum app tocando som agora. Dê play na música e clique em Atualizar.';
+  for (const a of apps) {
+    const li = el('li'), lb = el('label');
+    const r = el('input'); r.type = 'radio'; r.name = 'app-musica'; r.value = a.id;
+    r.checked = a.id === atual || (!atual && a.tocando && apps.filter((x) => x.tocando).length === 1);
+    r.onchange = () => ($('#btn-tocar').disabled = false);
+    const ic = el('span'); ic.innerHTML = icone(a.tocando ? 'volume-2' : 'music');
+    const txt = el('span', 'app-txt');
+    txt.append(el('span', 'app-nome', a.nome), el('span', 'app-det', a.tocando ? (a.detalhe ? 'tocando · ' + a.detalhe : 'tocando agora') : (a.detalhe || 'parado')));
+    lb.append(r, ic, txt); li.appendChild(lb); ul.appendChild(li);
+  }
+  $('#btn-tocar').disabled = !$('#lista-apps input:checked');
+}
+
+function publicarEnvio(e) {
+  envios.set(e.sid, e);
+  for (const p of pares.values()) adicionarEnvioAoPar(p, e);
+  renderMeus();
+  enviarEstado();
+  renderPessoas();
+}
+
+function enviarEstado() {
+  enviar({ t: 'estado', dados: { telas: [...envios.values()].map((e) => ({ sid: e.sid, tipo: e.tipo, rotulo: e.rotulo, som: e.somNome })) } });
+}
+
+function pararEnvio(sid, avisar = true) {
+  const e = envios.get(sid);
+  if (!e) return;
+  for (const p of pares.values()) {
+    for (const s of p.senders.get(sid) || []) { try { p.pc.removeTrack(s); } catch {} }
+    p.senders.delete(sid);
+  }
+  desligarSom(e);
+  e.stream.getTracks().forEach((t) => t.stop());
+  try { e.destino.disconnect(); } catch {}
+  envios.delete(sid);
+  if (avisar) { renderMeus(); enviarEstado(); renderPessoas(); }
+}
+
+function adicionarEnvioAoPar(p, e) {
+  const lista = [];
+  for (const track of e.stream.getTracks()) {
+    const s = p.pc.addTrack(track, e.stream);
+    lista.push(s);
+    if (track.kind === 'video') preferirCodec(p.pc, s, e.codec);
+  }
+  p.senders.set(e.sid, lista);
+  aplicarBitrate(p, e);
+}
+
+function preferirCodec(pc, sender, codec) {
+  const tr = pc.getTransceivers().find((t) => t.sender === sender);
+  if (!tr || !tr.setCodecPreferences || !RTCRtpReceiver.getCapabilities) return;
+  const alvo = { h264: 'video/H264', vp8: 'video/VP8', vp9: 'video/VP9', av1: 'video/AV1' }[codec || 'h264'];
+  const cods = RTCRtpReceiver.getCapabilities('video').codecs;
+  const pri = cods.filter((c) => c.mimeType === alvo);
+  if (!pri.length) return;
+  try { tr.setCodecPreferences([...pri, ...cods.filter((c) => c.mimeType !== alvo)]); } catch (err) { console.warn(err); }
+}
+
+async function aplicarBitrate(p, e) {
+  for (const s of p.senders.get(e.sid) || []) {
+    if (!s.track) continue;
+    try {
+      const prm = s.getParameters();
+      if (!prm.encodings || !prm.encodings.length) prm.encodings = [{}];
+      if (s.track.kind === 'audio') {
+        prm.encodings[0].maxBitrate = e.tipo === 'musica' ? 192000 : 128000;
+      } else {
+        prm.encodings[0].maxBitrate = e.q.kbps * 1000;
+        prm.encodings[0].maxFramerate = e.q.fps;
+        prm.degradationPreference = e.modo === 'detail' ? 'maintain-resolution' : 'maintain-framerate';
+      }
+      await s.setParameters(prm);
+    } catch {
+      try {
+        const prm = s.getParameters();
+        if (prm.encodings?.length && s.track.kind === 'video') { prm.encodings[0].maxBitrate = e.q.kbps * 1000; await s.setParameters(prm); }
+      } catch {}
+    }
+  }
+}
+
+async function mudarQualidade(e, qn) {
+  e.qualidade = qn; e.q = QUALIDADES[qn];
+  try { await e.video.applyConstraints({ width: { max: e.q.w }, height: { max: e.q.h }, frameRate: { ideal: e.q.fps, max: e.q.fps } }); } catch {}
+  for (const p of pares.values()) aplicarBitrate(p, e);
+}
+
+function renderMeus() {
+  const ul = $('#meus');
+  ul.replaceChildren();
+  $('#meus-box').hidden = envios.size === 0;
+  for (const e of envios.values()) {
+    const li = el('li');
+    const topo = el('div', 'meu-topo');
+    const ic = el('span'); ic.innerHTML = icone(e.tipo === 'musica' ? 'music' : 'monitor-up');
+    const parar = botao('circle-stop', 'Parar de enviar', 'fantasma icone-so perigo');
+    parar.onclick = () => pararEnvio(e.sid);
+    topo.append(ic, el('span', 'rot', e.rotulo), el('span', 'selo vivo', 'ao vivo'), parar);
+    li.appendChild(topo);
+    if (e.video) {
+      const v = el('video'); v.muted = true; v.autoplay = true; v.playsInline = true;
+      v.srcObject = new MediaStream([e.video]);
+      li.appendChild(v);
+      const q = el('select'); q.title = 'Qualidade';
+      for (const [k, txt] of [['720p30', '720p · 30'], ['1080p30', '1080p · 30'], ['1080p60', '1080p · 60'], ['1440p60', '1440p · 60']]) {
+        const o = el('option', '', txt); o.value = k; q.appendChild(o);
+      }
+      q.value = e.qualidade || '1080p30';
+      q.onchange = () => mudarQualidade(e, q.value);
+      li.appendChild(q);
+    }
+    const sel = el('select'); sel.title = 'Som que vai junto';
+    e.seletor = sel;
+    // no Windows o "PC inteiro" só existe ao escolher a tela; no Linux vem do monitor de som
+    preencherSelectSom(sel, e.somValor, { pc: e.tipo !== 'musica' && estadoApp.sistema !== 'windows' });
+    sel.onfocus = () => atualizarApps(false).then(() => preencherSelectSom(sel, e.somValor, { pc: e.tipo !== 'musica' && estadoApp.sistema !== 'windows' }));
+    sel.onchange = async () => {
+      try { await ligarSom(e, sel.value); }
+      catch (err) { toast('Som não ligado: ' + err.message, 6000); e.somValor = ''; e.somNome = ''; sel.value = ''; }
+      enviarEstado();
+    };
+    li.appendChild(sel);
+    ul.appendChild(li);
+  }
+  const b = $('#btn-compartilhar');
+  b.lastChild.textContent = envios.size ? ' Compartilhar outra' : ' Compartilhar tela';
+}
+
+// ---------------- receber ----------------
+
+function infoTela(p, sid) {
+  return (Array.isArray(p.estado?.telas) ? p.estado.telas : []).find((t) => t.sid === sid) || {};
+}
+
+function mostrarRemoto(p, stream, track) {
+  if (!stream) { stream = new MediaStream([track]); }
+  const sid = stream.id;
+  let t = p.tiles.get(sid);
+  if (!t) t = criarTile(p, sid);
+  t.stream = stream;
+  const v = t.el.querySelector('video');
+  if (v.srcObject !== stream) v.srcObject = stream;
+  stream.onremovetrack = () => { if (!stream.getTracks().length) removerTile(p, sid); else atualizarTile(p, sid); };
+  stream.onaddtrack = () => atualizarTile(p, sid);
+  atualizarTile(p, sid);
+  v.play().catch(() => {
+    v.muted = true; v.play().catch(() => {});
+    atualizarTile(p, sid);
+    t.el.querySelector('.barra').classList.add('fixa');
+    toast('Clique no botão de som da tela de ' + p.perfil.nome + ' para ouvir.');
+  });
+}
+
+function criarTile(p, sid) {
+  const div = el('div', 'tile');
+  div.dataset.sid = sid;
+  div.innerHTML = `<video autoplay playsinline></video>
+    <div class="disco" hidden>${icone('music')}<b class="disco-rot"></b><span class="disco-som"></span></div>
+    <div class="barra"><span class="quem"></span><span class="stats"></span></div>`;
+  const v = div.querySelector('video');
+  const barra = div.querySelector('.barra');
+  const mudo = botao('volume-2', 'Silenciar esta tela', 'b-mudo');
+  const vol = el('input'); vol.type = 'range'; vol.min = 0; vol.max = 1; vol.step = 0.05; vol.value = 1; vol.title = 'Volume';
+  const foco = botao('scan', 'Destacar', 'b-foco');
+  const cheia = botao('maximize', 'Tela cheia', 'b-cheia');
+  barra.append(mudo, vol, foco, cheia);
+  mudo.onclick = () => { v.muted = !v.muted; barra.classList.remove('fixa'); atualizarTile(p, sid); };
+  vol.oninput = () => { v.volume = +vol.value; v.muted = +vol.value === 0; atualizarTile(p, sid); };
+  v.ondblclick = () => telaCheia(div);
+  cheia.onclick = () => telaCheia(div);
+  foco.onclick = () => {
+    const telas = $('#telas');
+    const focado = div.classList.toggle('focado');
+    telas.querySelectorAll('.tile').forEach((o) => o !== div && o.classList.remove('focado'));
+    telas.classList.toggle('foco', focado);
+  };
+  $('#telas').appendChild(div);
+  $('#vazio').hidden = true;
+  const t = { el: div, stream: null, statsAnt: null };
+  p.tiles.set(sid, t);
+  return t;
+}
+
+function atualizarTile(p, sid) {
+  const t = p.tiles.get(sid);
+  if (!t) return;
+  const info = infoTela(p, sid);
+  const musica = info.tipo === 'musica' || (t.stream && !t.stream.getVideoTracks().length);
+  t.el.classList.toggle('musica', musica);
+  t.el.querySelector('.disco').hidden = !musica;
+  t.el.querySelector('video').hidden = musica;
+  t.el.querySelector('.b-foco').hidden = musica;
+  t.el.querySelector('.b-cheia').hidden = musica;
+  const rot = info.rotulo || (musica ? 'Música' : 'Tela');
+  const quem = t.el.querySelector('.quem');
+  quem.replaceChildren(avatar(p.perfil, 20), el('span', '', `${p.perfil.nome} · ${rot}`));
+  t.el.querySelector('.disco-rot').textContent = `${p.perfil.nome} está tocando música`;
+  t.el.querySelector('.disco-som').textContent = info.som ? 'som do ' + info.som : '';
+  const v = t.el.querySelector('video'), b = t.el.querySelector('.b-mudo');
+  b.innerHTML = icone(v.muted ? 'volume-x' : 'volume-2');
+  b.classList.toggle('mudo', v.muted);
+  b.title = v.muted ? 'Ativar o som desta tela' : 'Silenciar esta tela';
+  b.setAttribute('aria-label', b.title);
+  b.setAttribute('aria-pressed', String(v.muted));
+}
+
+function telaCheia(alvo) {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else alvo.requestFullscreen().catch(() => {});
+}
+
+function removerTile(p, sid) {
+  const t = p.tiles.get(sid);
+  if (!t) return;
+  if (t.el.classList.contains('focado')) $('#telas').classList.remove('foco');
+  t.el.remove();
+  p.tiles.delete(sid);
+  $('#vazio').hidden = !!document.querySelector('#telas .tile');
+}
+
+// estatísticas de recepção (resolução, fps, taxa) de cada tela
+setInterval(async () => {
+  for (const p of pares.values()) {
+    if (!p.tiles.size) continue;
+    let st;
+    try { st = await p.pc.getStats(); } catch { continue; }
+    for (const t of p.tiles.values()) {
+      const vid = t.stream?.getVideoTracks()[0];
+      const alvo = t.el.querySelector('.stats');
+      if (!vid) { alvo.textContent = ''; continue; }
+      st.forEach((r) => {
+        if (r.type !== 'inbound-rtp' || r.kind !== 'video' || (r.trackIdentifier && r.trackIdentifier !== vid.id)) return;
+        let kbps = '';
+        if (t.statsAnt) kbps = (((r.bytesReceived - t.statsAnt.b) * 8) / (r.timestamp - t.statsAnt.ts)).toFixed(0);
+        t.statsAnt = { b: r.bytesReceived, ts: r.timestamp };
+        const fps = r.framesPerSecond ? Math.round(r.framesPerSecond) : '?';
+        alvo.textContent = r.frameWidth ? `${r.frameWidth}×${r.frameHeight} · ${fps} fps${kbps ? ' · ' + (kbps / 1000).toFixed(1) + ' Mbps' : ''}` : 'conectando…';
+      });
+    }
+  }
+}, 2000);
+
+// ---------------- pessoas ----------------
+
+function renderPessoas() {
+  const ul = $('#pessoas');
+  ul.replaceChildren();
+  const linha = (pf, txtSt, cls, extra) => {
+    const li = el('li');
+    li.append(avatar(pf, 28), el('span', 'nome', pf.nome + (extra || '')));
+    if (txtSt) li.appendChild(el('span', 'st ' + (cls || ''), txtSt));
+    ul.appendChild(li);
+    return li;
+  };
+  const meus = envios.size;
+  linha(perfil, meuId == null ? 'conectando…' : meus ? `● ao vivo${meus > 1 ? ' ×' + meus : ''}` : '', 'ok', ' (você)');
+  const nomes = { new: 'aguardando', connecting: 'conectando…', connected: 'conectado', disconnected: 'instável', failed: 'falhou (rede)', closed: '' };
+  for (const p of pares.values()) {
+    const cs = p.pc.connectionState;
+    const n = Array.isArray(p.estado?.telas) ? p.estado.telas.length : 0;
+    const txt = n && cs === 'connected' ? `● ao vivo${n > 1 ? ' ×' + n : ''}` : cs === 'new' ? '' : nomes[cs] || cs;
+    const li = linha(p.perfil, txt, cs === 'connected' ? 'ok' : cs === 'failed' ? 'ruim' : '');
+    if (cs === 'failed') li.title = 'A conexão direta falhou (NAT/firewall). Um servidor TURN resolve — veja o README.';
+  }
+}
+
+// ---------------- chat ----------------
+
+function abrirChat(abrir) {
+  $('#chat').hidden = !abrir;
+  if (abrir) {
+    chatNovas = 0; $('#chat-novas').hidden = true;
+    $('#chat-texto').focus();
+    const l = $('#chat-lista'); l.scrollTop = l.scrollHeight;
+  }
+}
+
+function perfilDe(uid, padrao) {
+  if (uid === perfil.uid) return perfil;
+  for (const p of pares.values()) if (p.perfil.uid === uid) return p.perfil;
+  return padrao;
+}
+
+function mostrarChat(m, nova) {
+  const lista = $('#chat-lista');
+  const noFim = lista.scrollHeight - lista.scrollTop - lista.clientHeight < 40;
+  const li = el('li');
+  const pf = perfilDe(m.uid, { nome: m.nome, cor: m.cor });
+  const corpo = el('div', 'corpo');
+  const cab = el('div', 'cab');
+  const nome = el('b', '', m.uid === perfil.uid ? 'Você' : m.nome); nome.style.color = m.cor;
+  const t = el('time', '', hora(m.hora)); t.dateTime = new Date(m.hora).toISOString();
+  cab.append(nome, t);
+  corpo.append(cab, el('div', 'txt', m.texto));
+  li.append(avatar(pf, 28), corpo);
+  lista.appendChild(li);
+  if (noFim || m.uid === perfil.uid) lista.scrollTop = lista.scrollHeight;
+  if (nova && m.uid !== perfil.uid && $('#chat').hidden) {
+    chatNovas++;
+    const c = $('#chat-novas'); c.hidden = false; c.textContent = chatNovas > 9 ? '9+' : chatNovas;
+    toast(`${m.nome}: ${m.texto.slice(0, 90)}`);
+  }
+}
+
+window.addEventListener('beforeunload', () => { saindo = true; });
+// atalho: F11 = tela cheia da janela
+document.addEventListener('keydown', (e) => { if (e.key === 'F11') { e.preventDefault(); telaCheia(document.documentElement); } });
+// para os testes automáticos
+window.__gt = { pares, envios, ligarSom, criarEnvio, publicarEnvio, pararEnvio, atualizarApps, get meuId() { return meuId; } };
+iniciar();

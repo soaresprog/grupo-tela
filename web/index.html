@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Go Nate</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='3' y='3' width='10' height='10' rx='2' transform='rotate(45 8 8)' fill='%23ff6363'/></svg>">
+<link rel="stylesheet" href="estilo.css">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob: mediastream:; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; font-src 'self'">
+</head>
+<body>
+
+<!-- ============ TELA INICIAL ============ -->
+<section id="inicio">
+  <header class="barra-topo">
+    <div class="marca"><span class="losango"></span>Go Nate <span id="versao" class="mono fraco"></span></div>
+    <div id="hospedagem" class="hospedagem"></div>
+  </header>
+
+  <div class="inicio-grade">
+    <!-- perfil -->
+    <section class="cartao" id="cartao-perfil">
+      <h2 class="olho">Seu perfil</h2>
+      <div class="perfil-topo">
+        <button id="btn-foto" class="avatar-grande" title="Escolher foto de perfil"><span id="avatar-perfil"></span><span class="trocar"><i data-i="image"></i></span></button>
+        <div class="perfil-campos">
+          <label class="campo">Nome
+            <input id="nome" maxlength="32" placeholder="Como os amigos te veem" autocomplete="nickname">
+          </label>
+          <div class="cores" id="cores" role="radiogroup" aria-label="Sua cor"></div>
+        </div>
+      </div>
+      <div class="linha-botoes">
+        <button id="btn-foto2" class="fantasma"><i data-i="image"></i> Escolher foto</button>
+        <button id="btn-tirar-foto" class="fantasma" hidden><i data-i="x"></i> Remover foto</button>
+      </div>
+      <input id="arquivo-foto" type="file" accept="image/*" hidden>
+      <p class="dica">Sem conta e sem senha: este aparelho criou um identificador só seu
+        (<span id="meu-uid" class="mono"></span>) e guarda nome, cor e foto aqui mesmo.</p>
+    </section>
+
+    <div class="coluna">
+      <!-- entrar -->
+      <section class="cartao">
+        <h2 class="olho">Entrar na sala de um amigo</h2>
+        <div class="linha">
+          <input id="codigo" class="mono" maxlength="160" placeholder="Cole o código da sala" autocomplete="off" spellcheck="false">
+          <button id="btn-entrar" class="primario">Entrar</button>
+        </div>
+        <p id="aviso-inicio" class="aviso" role="alert"></p>
+        <p id="carregando" class="carregando" hidden></p>
+      </section>
+
+      <!-- criar -->
+      <section class="cartao">
+        <h2 class="olho">Criar sala</h2>
+        <div class="linha-botoes">
+          <button id="btn-criar" class="primario"><i data-i="plus"></i> Sala rápida</button>
+          <button id="btn-nova-fixa" class="fantasma"><i data-i="pin"></i> Nova sala fixa</button>
+        </div>
+        <p class="dica">A sala rápida some alguns minutos depois que todo mundo sai. A sala fixa tem código
+          que não muda e continua existindo mesmo vazia (fica salva neste PC).</p>
+        <form id="form-fixa" class="form-fixa" hidden>
+          <label class="campo">Nome da sala <input id="fixa-nome" maxlength="40" placeholder="ex.: Turma do PoE"></label>
+          <label class="campo">Código (opcional) <input id="fixa-codigo" class="mono" maxlength="12" placeholder="sorteado" autocomplete="off" spellcheck="false"></label>
+          <div class="linha-botoes"><button class="primario" type="submit">Criar sala fixa</button><button type="button" id="btn-cancelar-fixa" class="fantasma">Cancelar</button></div>
+        </form>
+      </section>
+
+      <!-- salas deste PC -->
+      <section class="cartao" id="cartao-salas">
+        <h2 class="olho">Salas deste PC</h2>
+        <ul id="lista-salas" class="lista-salas"></ul>
+        <p id="sem-salas" class="dica">Nenhuma sala ainda.</p>
+      </section>
+    </div>
+  </div>
+</section>
+
+<!-- ============ SALA ============ -->
+<section id="sala" hidden>
+  <header class="barra-topo sala-topo">
+    <div class="info-sala">
+      <span class="losango"></span>
+      <div class="sala-titulo">
+        <b id="sala-nome"></b>
+        <button id="btn-copiar" class="codigo-sala mono" title="Copiar o código para mandar aos amigos"><span id="sala-codigo"></span> <i data-i="copy"></i></button>
+      </div>
+      <span id="sala-fixa" class="selo" hidden>fixa</span>
+      <span id="sala-modo" class="fraco pequeno"></span>
+    </div>
+    <div class="controles">
+      <button id="btn-compartilhar" class="primario"><i data-i="monitor-up"></i> Compartilhar tela</button>
+      <button id="btn-musica" class="fantasma"><i data-i="music"></i> Tocar música</button>
+      <button id="btn-chat" class="fantasma icone-so" title="Chat da sala"><i data-i="message-square"></i><span id="chat-novas" class="contador" hidden></span></button>
+      <button id="btn-sair" class="fantasma"><i data-i="log-out"></i> <span>Sair</span></button>
+    </div>
+  </header>
+
+  <main class="sala-corpo">
+    <aside class="lateral">
+      <h3 class="olho">Na sala</h3>
+      <ul id="pessoas" class="pessoas"></ul>
+      <div id="meus-box" hidden>
+        <h3 class="olho">Você está enviando</h3>
+        <ul id="meus" class="meus"></ul>
+      </div>
+    </aside>
+
+    <div id="telas">
+      <div id="vazio" class="vazio">
+        <i data-i="monitor-up"></i>
+        <p>Ninguém está compartilhando ainda.</p>
+        <p class="fraco">Copie o código da sala, mande para os amigos e clique em <b>Compartilhar tela</b>.</p>
+      </div>
+    </div>
+
+    <aside id="chat" class="chat" hidden>
+      <header class="chat-topo"><h3 class="olho">Chat</h3><button id="btn-fechar-chat" class="fantasma icone-so" title="Fechar"><i data-i="x"></i></button></header>
+      <ol id="chat-lista" class="chat-lista" aria-live="polite"></ol>
+      <form id="chat-form" class="chat-form">
+        <input id="chat-texto" maxlength="1000" placeholder="Mensagem para a sala" autocomplete="off">
+        <button class="primario icone-so" title="Enviar"><i data-i="send"></i></button>
+      </form>
+    </aside>
+  </main>
+</section>
+
+<!-- ============ JANELA: COMPARTILHAR TELA ============ -->
+<dialog id="dlg-tela" class="dialogo">
+  <form method="dialog" id="form-tela">
+    <h2>Compartilhar tela ou janela</h2>
+    <div class="grade-campos">
+      <label class="campo">Qualidade
+        <select id="qualidade">
+          <option value="720p30">720p · 30 fps (leve)</option>
+          <option value="1080p30" selected>1080p · 30 fps</option>
+          <option value="1080p60">1080p · 60 fps (jogos)</option>
+          <option value="1440p60">1440p · 60 fps (rede boa)</option>
+        </select>
+      </label>
+      <label class="campo">Otimizar para
+        <select id="modo">
+          <option value="motion">Jogo / vídeo (fluidez)</option>
+          <option value="detail">Texto / código (nitidez)</option>
+        </select>
+      </label>
+    </div>
+    <label class="campo">Som que vai junto
+      <span class="linha"><select id="som-tela"></select><button type="button" class="fantasma icone-so btn-atualizar-apps" title="Atualizar a lista de apps"><i data-i="radio"></i></button></span>
+    </label>
+    <p id="dica-som" class="dica"></p>
+    <details class="mais">
+      <summary>Avançado</summary>
+      <label class="campo">Codec de vídeo
+        <select id="codec">
+          <option value="h264" selected>H.264 (usa a placa de vídeo, mais leve)</option>
+          <option value="vp8">VP8 (compatível)</option>
+          <option value="vp9">VP9 (mais qualidade, mais CPU)</option>
+          <option value="av1">AV1 (melhor qualidade, muita CPU)</option>
+        </select>
+      </label>
+    </details>
+    <div class="linha-botoes fim">
+      <button value="cancelar" class="fantasma" formnovalidate>Cancelar</button>
+      <button value="ok" class="primario"><i data-i="monitor-up"></i> Escolher tela ou janela</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ============ JANELA: MÚSICA ============ -->
+<dialog id="dlg-musica" class="dialogo">
+  <form method="dialog" id="form-musica">
+    <h2>Tocar música na sala</h2>
+    <p class="dica">Abra o Spotify, o YouTube (no navegador) ou outro player e dê play. Escolha o app abaixo:
+      o som dele sai no seu PC e vai ao vivo para a sala, sem o resto do computador. Nada é baixado nem gravado.</p>
+    <ul id="lista-apps" class="lista-apps"></ul>
+    <p id="apps-vazio" class="dica" hidden>Nenhum app tocando som agora. Dê play na música e clique em atualizar.</p>
+    <div class="linha-botoes fim">
+      <button type="button" class="fantasma btn-atualizar-apps"><i data-i="radio"></i> Atualizar</button>
+      <button value="cancelar" class="fantasma" formnovalidate>Cancelar</button>
+      <button value="ok" id="btn-tocar" class="primario" disabled><i data-i="music"></i> Tocar na sala</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast" role="status" hidden></div>
+
+<script src="icones.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

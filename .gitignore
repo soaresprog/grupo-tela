@@ -1,0 +1,6 @@
+testes/node_modules/
+dist/
+go-nate
+go-nate-janela
+*.exe
+*.test
