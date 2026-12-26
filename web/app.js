@@ -139,8 +139,9 @@ async function usarFoto(arquivo) {
 
 // ---------------- código da sala ----------------
 // Código = "<endereço>-<SALA>".
-//  · túnel:      palavras-do-tunel-K7Q2XM  -> wss://palavras-do-tunel.trycloudflare.com/ws?sala=K7Q2XM
+//  · túnel:      palavras-do-tunel-K7Q2XM  -> /sala-remota deste programa, que repassa para wss://palavras-do-tunel.trycloudflare.com/ws
 //  · rede local: 192.168.1.8:8790-K7Q2XM   -> ws://192.168.1.8:8790/ws?sala=K7Q2XM
+//  · permanente: fixo-<identidade do PC>-K7Q2XM -> o endereço atual vem do ponto de encontro (/api/resolver)
 function lerCodigo(txt) {
   txt = String(txt || '').trim().replace(/^[a-z]+:\/\//i, '').replace(/\s+/g, '').replace(/\/+$/, '');
   const i = txt.lastIndexOf('-');
@@ -148,6 +149,8 @@ function lerCodigo(txt) {
   let base = txt.slice(0, i).replace(/\.trycloudflare\.com$/i, '');
   const codigo = txt.slice(i + 1).toUpperCase();
   if (!/^[A-Z0-9]{4,12}$/.test(codigo)) return null;
+  const fixo = base.toLowerCase().match(/^fixo-([a-z2-7]{16})$/);
+  if (fixo) return { url: '', fixo: fixo[1], codigo, texto: `fixo-${fixo[1]}-${codigo}` };
   if (/[.:]/.test(base)) {
     if (!/^[\w.-]+(:\d+)?$/.test(base)) return null;
     if (!/:\d+$/.test(base)) base += ':8790';
@@ -155,11 +158,19 @@ function lerCodigo(txt) {
   }
   if (!/^[a-z0-9-]+$/i.test(base)) return null;
   base = base.toLowerCase();
-  return { url: `wss://${base}.trycloudflare.com/ws?sala=${codigo}`, codigo, texto: `${base}-${codigo}` };
+  return { url: `ws://${location.host}/sala-remota?tunel=${base}&sala=${codigo}&t=${TOKEN}`, codigo, texto: `${base}-${codigo}` };
 }
-function codigoCompleto(codigo) {
+function codigoCompleto(codigo, permanente) {
   const h = estadoApp.hospedagem;
-  return h ? `${h.endereco}-${codigo}` : '';
+  if (!h) return '';
+  return `${permanente && h.modo === 'internet' && h.fixo ? h.fixo : h.endereco}-${codigo}`;
+}
+// descobre o endereço atual de uma sala permanente: { url } ou { erro }
+async function resolverFixo(fixo, codigo) {
+  const r = await api('resolver', { id: fixo }).catch(() => ({ erro: 'não consegui procurar a sala' }));
+  if (r.erro) return { erro: r.erro };
+  const c = lerCodigo(`${r.endereco}-${codigo}`);
+  return c && c.url ? { url: c.url } : { erro: 'endereço da sala inválido' };
 }
 
 // ---------------- tela inicial ----------------
@@ -183,7 +194,7 @@ async function iniciar() {
     const fixa = tipoSala() === 'fixa';
     $('#campo-codigo').hidden = !fixa;
     $('#dica-tipo').textContent = fixa
-      ? 'Permanente: código que não muda e continua existindo mesmo vazia. Fica salva neste PC.'
+      ? 'Permanente: o código nunca muda e a sala continua existindo mesmo vazia. Os amigos entram quando o seu Go Nate estiver aberto.'
       : 'Temporária: some alguns minutos depois que todo mundo sai.';
   };
   document.querySelectorAll('input[name="tipo-sala"]').forEach((r) => { r.onchange = mostrarTipo; });
@@ -222,11 +233,17 @@ async function iniciar() {
   $('#versao').textContent = estadoApp.versao ? 'v' + estadoApp.versao : '';
   acompanharAtualizacao();
 
+  setInterval(() => { if (!$('#inicio').hidden) atualizarInicio(); }, 4000);
+  setInterval(async () => { // o túnel pode ter sido reaberto com outro endereço
+    if (!sala || !sala.anfitriao) return;
+    const e = await api('estado').catch(() => null);
+    if (e && e.versao) { estadoApp = e; renderCabecalhoSala(); }
+  }, 10000);
+
   // a janela foi recarregada com uma sala aberta: volta para ela
   const salva = sessionStorage.getItem('gt-sala');
   if (salva && perfil.nome) { try { return abrirSala(JSON.parse(salva)); } catch {} }
   (perfil.nome ? $('#codigo') : $('#nome')).focus();
-  setInterval(() => { if (!$('#inicio').hidden) atualizarInicio(); }, 4000);
 }
 
 async function atualizarInicio() {
@@ -247,6 +264,13 @@ function salvarEntrada(texto) {
   const lista = [texto, ...lerEntradas().filter((t) => t !== texto)].slice(0, 8);
   localStorage.setItem(CHAVE_ENTRADAS, JSON.stringify(lista));
 }
+// Entrou numa sala permanente por um endereço temporário (que deixa de valer):
+// guarda o código que não muda no lugar dos antigos da mesma sala.
+function trocarEntradaPorFixa(codigoFixo, codigo) {
+  const lista = lerEntradas().filter((t) => t.startsWith('fixo-') || !t.endsWith('-' + codigo));
+  localStorage.setItem(CHAVE_ENTRADAS, JSON.stringify(lista));
+  salvarEntrada(codigoFixo);
+}
 function renderEntradas() {
   const ul = $('#lista-entradas');
   ul.replaceChildren();
@@ -258,7 +282,7 @@ function renderEntradas() {
     ic.innerHTML = icone('hash');
     const info = el('div', 'sala-info');
     info.appendChild(el('b', 'mono', texto));
-    info.appendChild(el('span', 'mono', 'entrou antes · entrar de novo com este código'));
+    info.appendChild(el('span', 'mono', texto.startsWith('fixo-') ? 'permanente · o código não muda' : 'código temporário · pode ter mudado'));
     const entrar = el('button', 'primario', 'Entrar'); entrar.type = 'button';
     entrar.onclick = () => entrarComCodigo(texto);
     const tirar = botao('x', 'Tirar esta sala da lista', 'fantasma icone-so');
@@ -313,7 +337,7 @@ function renderSalas() {
     entrar.onclick = () => entrarMinhaSala(s);
     const cop = botao('copy', 'Copiar o código para os amigos');
     cop.onclick = () => {
-      const c = codigoCompleto(s.codigo);
+      const c = codigoCompleto(s.codigo, s.permanente);
       if (!c) { toast('Abra as salas pela internet ou na rede local (lá em cima) para ter o código dos amigos.'); return; }
       copiar(c, 'Código copiado.');
     };
@@ -379,12 +403,13 @@ async function criarRapida() {
 }
 
 async function criarFixa() {
+  if (!pegarNome()) return;
   const r = await api('sala', { nome: $('#fixa-nome').value, codigo: $('#fixa-codigo').value, permanente: true });
   if (r.erro) { $('#aviso-inicio').textContent = r.erro; return; }
   $('#fixa-nome').value = ''; $('#fixa-codigo').value = '';
   $('#aviso-inicio').textContent = '';
-  toast(`Sala fixa “${r.nome}” criada (código ${r.codigo}). Ela fica salva mesmo vazia.`, 6000);
-  atualizarInicio();
+  // a sala já está gravada: abre para os amigos e entra nela
+  await entrarMinhaSala(r);
 }
 
 async function entrarMinhaSala(s) {
@@ -395,12 +420,20 @@ async function entrarMinhaSala(s) {
   if (!aberto) toast('A sala abriu só neste PC: os amigos ainda não conseguem entrar.', 7000);
 }
 
-function entrarComCodigo(txt) {
+async function entrarComCodigo(txt) {
   if (!pegarNome()) return;
   const c = lerCodigo(txt);
   if (!c) { $('#aviso-inicio').textContent = 'Código inválido. Ele tem este formato: palavras-separadas-por-traço-ABC123'; $('#codigo').focus(); return; }
   salvarEntrada(c.texto);
-  abrirSala({ codigo: c.codigo, nome: '', permanente: false, anfitriao: false, url: c.url, texto: c.texto });
+  renderEntradas();
+  if (c.fixo) {
+    carregando('Procurando a sala…');
+    const r = await resolverFixo(c.fixo, c.codigo);
+    carregando('');
+    if (r.erro) { $('#aviso-inicio').textContent = r.erro[0].toUpperCase() + r.erro.slice(1) + '.'; return; }
+    c.url = r.url;
+  }
+  abrirSala({ codigo: c.codigo, nome: '', permanente: false, anfitriao: false, url: c.url, texto: c.texto, fixo: c.fixo });
 }
 
 function abrirSala(s) {
@@ -418,7 +451,7 @@ function abrirSala(s) {
 }
 
 function renderCabecalhoSala() {
-  const codigo = sala.anfitriao ? (codigoCompleto(sala.codigo) || sala.codigo) : sala.texto;
+  const codigo = sala.anfitriao ? (codigoCompleto(sala.codigo, sala.permanente) || sala.codigo) : sala.texto;
   $('#sala-nome').textContent = sala.nome || 'Sala';
   $('#sala-codigo').textContent = codigo;
   $('#sala-fixa').hidden = !sala.permanente;
@@ -449,7 +482,13 @@ function voltarInicio(aviso) {
 
 // ---------------- sinalização ----------------
 
-function conectar() {
+async function conectar() {
+  // sala permanente: quem hospeda pode ter voltado com outro endereço
+  if (sala.fixo && tentativas && tentativas % 3 === 0) {
+    const r = await resolverFixo(sala.fixo, sala.codigo);
+    if (saindo) return;
+    if (r.url) { sala.url = r.url; sessionStorage.setItem('gt-sala', JSON.stringify(sala)); }
+  }
   const este = new WebSocket(sala.url);
   ws = este;
   este.onopen = () => este.send(JSON.stringify({ t: 'ola', perfil }));
@@ -464,7 +503,8 @@ function conectar() {
     if (e.code === 1008 && e.reason && e.reason !== 'recusado') return voltarInicio('Você saiu desta sala: ' + e.reason + '.');
     tentativas++;
     if (!jaConectou && tentativas >= 6)
-      return voltarInicio('Não encontrei a sala. Confira o código (o endereço muda cada vez que quem hospeda abre o programa).');
+      return voltarInicio(sala.fixo ? 'Não consegui entrar na sala agora. Tente de novo daqui a pouco.'
+        : 'Não encontrei a sala. Confira o código (o endereço muda cada vez que quem hospeda abre o programa).');
     if (jaConectou && tentativas >= 30) return voltarInicio('A conexão com a sala caiu.');
     if (jaConectou) toast('Conexão com a sala caiu, reconectando…');
     setTimeout(conectar, 2000);
@@ -475,7 +515,12 @@ function tratar(m) {
   switch (m.t) {
     case 'bemvindo':
       meuId = m.id; jaConectou = true; tentativas = 0;
-      if (m.sala) { sala.nome = m.sala.nome; sala.permanente = m.sala.permanente; sessionStorage.setItem('gt-sala', JSON.stringify(sala)); renderCabecalhoSala(); }
+      if (m.sala) { sala.nome = m.sala.nome; sala.permanente = m.sala.permanente;
+        if (!sala.anfitriao && m.sala.codigoFixo) {
+          const c = lerCodigo(m.sala.codigoFixo);
+          if (c && c.fixo) { sala.fixo = c.fixo; sala.texto = c.texto; trocarEntradaPorFixa(c.texto, c.codigo); }
+        }
+        sessionStorage.setItem('gt-sala', JSON.stringify(sala)); renderCabecalhoSala(); }
       for (const p of m.pares) criarPar(p.id, p.perfil, p.estado);
       $('#chat-lista').replaceChildren();
       for (const c of m.chat || []) mostrarChat(c, false);

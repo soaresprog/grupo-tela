@@ -7,11 +7,15 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,6 +23,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -141,9 +146,12 @@ func (t *tunel) iniciar(ctx context.Context, destino string) (string, error) {
 	}
 
 	achou := make(chan string, 1)
+	var limitado atomic.Bool
+	lido := make(chan struct{})
 	pronto := make(chan struct{}, 1)
 	fim := make(chan struct{})
 	go func() {
+		defer close(lido)
 		sc := bufio.NewScanner(saida)
 		enviado := false
 		for sc.Scan() {
@@ -151,6 +159,9 @@ func (t *tunel) iniciar(ctx context.Context, destino string) (string, error) {
 			if m := reURLTunel.FindStringSubmatch(linha); m != nil && !enviado && m[1] != "api" {
 				enviado = true
 				achou <- m[1]
+			}
+			if strings.Contains(linha, "status 429") || strings.Contains(linha, "429 Too Many") {
+				limitado.Store(true)
 			}
 			if strings.Contains(linha, "Registered tunnel connection") {
 				select {
@@ -160,13 +171,16 @@ func (t *tunel) iniciar(ctx context.Context, destino string) (string, error) {
 			}
 		}
 	}()
-	go func() { cmd.Wait(); close(fim) }()
+	go func() { <-lido; cmd.Wait(); close(fim) }()
 
 	var sub string
 	limite := time.After(60 * time.Second)
 	select {
 	case sub = <-achou:
 	case <-fim:
+		if limitado.Load() {
+			return "", errors.New("a Cloudflare limitou a abertura de túneis por enquanto; espere alguns minutos")
+		}
 		return "", errors.New("o cloudflared fechou antes de criar o túnel (sem internet?)")
 	case <-limite:
 		cmd.Process.Kill()
@@ -179,7 +193,15 @@ func (t *tunel) iniciar(ctx context.Context, destino string) (string, error) {
 	case <-pronto:
 	case <-fim:
 		return "", errors.New("o cloudflared fechou logo depois de abrir o túnel")
+	case <-ctx.Done():
+		cmd.Process.Kill()
+		return "", ctx.Err()
 	case <-time.After(30 * time.Second):
+	}
+
+	if err := esperarDNS(ctx, sub+".trycloudflare.com"); err != nil {
+		cmd.Process.Kill()
+		return "", err
 	}
 
 	t.mu.Lock()
@@ -196,6 +218,95 @@ func (t *tunel) iniciar(ctx context.Context, destino string) (string, error) {
 	}()
 	log.Printf("túnel pronto: %s.trycloudflare.com", sub)
 	return sub, nil
+}
+
+// esperarDNS espera o nome novo existir antes de alguém usar o endereço: quem
+// consulta cedo demais recebe "não existe", e o DNS da pessoa guarda essa
+// resposta por vários minutos. Pergunta direto ao servidor oficial do domínio,
+// que não tem cache (um resolvedor comum, até o 1.1.1.1, guardaria o "não
+// existe"). Se não der para conferir (porta 53 bloqueada), espera um tempo fixo.
+func esperarDNS(ctx context.Context, nome string) error {
+	folga := 10 * time.Second
+	ctx2, cancelar := context.WithTimeout(ctx, 20*time.Second)
+	defer cancelar()
+	for falhas := 0; ctx2.Err() == nil && falhas < 2; {
+		_, err := ipOficial(ctx2, nome)
+		if err == nil {
+			folga = 3 * time.Second // para os outros servidores da Cloudflare
+			break
+		}
+		var de *net.DNSError
+		if !errors.As(err, &de) || !de.IsNotFound {
+			falhas++
+		}
+		select {
+		case <-ctx2.Done():
+		case <-time.After(time.Second):
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(folga):
+	}
+	return nil
+}
+
+// ipOficial pergunta o endereço do túnel ao servidor oficial do domínio, sem o
+// cache do DNS do PC ou da operadora.
+func ipOficial(ctx context.Context, nome string) (net.IP, error) {
+	oficiais, err := net.DefaultResolver.LookupNS(ctx, "trycloudflare.com")
+	if err != nil || len(oficiais) == 0 {
+		return nil, errors.New("sem servidor de nomes")
+	}
+	r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, rede, _ string) (net.Conn, error) {
+		d := net.Dialer{Timeout: 3 * time.Second}
+		return d.DialContext(ctx, rede, net.JoinHostPort(oficiais[0].Host, "53"))
+	}}
+	ips, err := r.LookupIP(ctx, "ip4", nome+".")
+	if err != nil {
+		return nil, err
+	}
+	return ips[0], nil
+}
+
+var reSubTunel = regexp.MustCompile(`^[a-z0-9-]{1,63}$`)
+
+// transporteTunel conecta no túnel pelo endereço oficial; se a rede bloquear
+// essa consulta, usa o DNS normal. O certificado continua sendo conferido.
+var transporteTunel = &http.Transport{
+	Proxy:               http.ProxyFromEnvironment,
+	TLSHandshakeTimeout: 10 * time.Second,
+	DialContext: func(ctx context.Context, rede, destino string) (net.Conn, error) {
+		d := net.Dialer{Timeout: 10 * time.Second}
+		if nome, porta, err := net.SplitHostPort(destino); err == nil && strings.HasSuffix(nome, ".trycloudflare.com") {
+			ctx2, cancelar := context.WithTimeout(ctx, 4*time.Second)
+			ip, err := ipOficial(ctx2, nome)
+			cancelar()
+			if err == nil {
+				destino = net.JoinHostPort(ip.String(), porta)
+			}
+		}
+		return d.DialContext(ctx, rede, destino)
+	},
+}
+
+// entrarPeloTunel liga a janela (WebSocket local) à sala de um amigo:
+// /sala-remota?tunel=palavras-do-tunel&sala=CODIGO
+func (a *app) entrarPeloTunel(w http.ResponseWriter, r *http.Request, hostUI string) {
+	q := r.URL.Query()
+	sub := q.Get("tunel")
+	if r.Host != hostUI || subtle.ConstantTimeCompare([]byte(q.Get("t")), []byte(a.token)) != 1 || !reSubTunel.MatchString(sub) {
+		http.Error(w, "proibido", http.StatusForbidden)
+		return
+	}
+	proxy := &httputil.ReverseProxy{Transport: transporteTunel, Rewrite: func(p *httputil.ProxyRequest) {
+		p.Out.URL = &url.URL{Scheme: "https", Host: sub + ".trycloudflare.com", Path: "/ws",
+			RawQuery: url.Values{"sala": {q.Get("sala")}}.Encode()} // o token local não sai deste PC
+		p.Out.Host = p.Out.URL.Host
+		p.Out.Header.Del("Cookie")
+	}}
+	proxy.ServeHTTP(w, r)
 }
 
 func (t *tunel) parar() {

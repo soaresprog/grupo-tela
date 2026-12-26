@@ -124,6 +124,7 @@ type sinalizacao struct {
 	salas   map[string]*sala
 	proxID  int
 	arquivo string // salas.json (salas fixas)
+	fixo    string // "fixo-<identidade>": começo do código das salas permanentes
 }
 
 func pastaConfig() string {
@@ -322,6 +323,17 @@ func (s *sinalizacao) listar() []resumoSala {
 	return r
 }
 
+func (s *sinalizacao) temPermanente() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, sl := range s.salas {
+		if sl.Permanente {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *sinalizacao) quantos() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -380,8 +392,11 @@ func (s *sinalizacao) entrar(codigo string, p perfil, conn *websocket.Conn, exte
 	}
 	sl.clientes[c.id] = c
 	sl.vaziaDesde = time.Time{}
-	c.mandar(map[string]any{"t": "bemvindo", "id": c.id, "pares": pares, "chat": sl.chat,
-		"sala": map[string]any{"codigo": sl.Codigo, "nome": sl.Nome, "permanente": sl.Permanente}})
+	info := map[string]any{"codigo": sl.Codigo, "nome": sl.Nome, "permanente": sl.Permanente}
+	if sl.Permanente && s.fixo != "" {
+		info["codigoFixo"] = s.fixo + "-" + sl.Codigo // quem entrou por um endereço temporário guarda este
+	}
+	c.mandar(map[string]any{"t": "bemvindo", "id": c.id, "pares": pares, "chat": sl.chat, "sala": info})
 	log.Printf("sala %s: %q entrou (%d na sala)", sl.Codigo, p.Nome, len(sl.clientes))
 	return c, nil
 }

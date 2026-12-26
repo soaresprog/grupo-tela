@@ -58,12 +58,15 @@ No topo da tela inicial aparece se as salas deste PC estão abertas para os amig
 - A parte `SALA` é a da sala. Numa **sala fixa** ela nunca muda (pode escolher, ex.: `POE2`).
 - A parte do endereço depende de como você abriu as salas:
   - **Rede local**: fixa (IP do PC + porta 8790). O código inteiro não muda.
-  - **Internet (túnel rápido da Cloudflare)**: o endereço é sorteado cada vez que o programa
-    abre o túnel. **Limite**: na internet só a parte da sala é fixa; o começo do código muda e
-    você precisa mandar o código novo. Endereço 100% fixo pela internet exige uma destas
-    opções, todas dependendo de você: abrir a porta 8790 no roteador (se a operadora não usar
-    CGNAT) com IP fixo ou DNS dinâmico, ou um túnel nomeado da Cloudflare (exige conta e domínio).
-    Nada disso foi feito.
+  - **Internet, sala permanente**: `fixo-<identidade do PC>-<SALA>`. **Não muda nunca**, nem reabrindo o programa.
+    O endereço do túnel continua sendo sorteado, mas o Go Nate de quem hospeda publica o atual num ponto de encontro
+    (`ntfy.sh`, grátis e sem conta; cifrado e assinado, ver `encontro.go`) e o de quem entra descobre sozinho. A identidade
+    fica em `~/.config/go-nate/chave-salas.json` (perdeu o arquivo, mudam os códigos). Todos precisam da 3.3 ou mais nova,
+    e quem hospeda precisa estar com o programa aberto. Ao abrir o programa, as salas permanentes voltam a ficar
+    acessíveis sozinhas (a menos que você tenha clicado em **Parar**). `GN_ENCONTRO_URL` troca o servidor ntfy.
+  - **Internet, sala temporária (túnel rápido da Cloudflare)**: o endereço é sorteado cada vez que o programa
+    abre o túnel. O código vale só
+    enquanto o programa estiver aberto; para um código que não muda, crie uma sala permanente.
 
 ### Salas fixas sempre disponíveis (modo servidor)
 
