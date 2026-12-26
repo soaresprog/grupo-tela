@@ -1430,7 +1430,10 @@ async function abrirConfig() {
   if (!dlg.open) dlg.showModal();
 }
 
+$('#cfg-tema').onchange = (e) => mudarTema(e.target.value);   // natal.js
+
 async function carregarConfig() {
+  $('#cfg-tema').value = temaAtual();
   const r = await api('config').catch(() => ({}));
   if (!r.metodos) { $('#cfg-captura-dica').textContent = 'Não consegui ler as configurações.'; return; }
   cfgAtual = r;

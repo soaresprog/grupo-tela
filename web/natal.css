@@ -1,0 +1,52 @@
+/* Go Nate — tema de Natal (html[data-tema="natal"]; liga em natal.js).
+   Noite de pinheiro no fundo, vermelho de azevinho nas ações e creme no texto.
+   Árvore: Tabler Icons (MIT), pelo catálogo VIU; o resto foi desenhado aqui. */
+
+#neve, .luzes { display: none; }
+
+[data-tema="natal"] {
+  --void: #06130e; --ink: #0b1c15; --obsidian: #122a20; --graphite: #1d3a2d; --slate: #2f5141; --borda: #3a5e4d;
+  --iron: #5a7d6c; --smoke: #8fab9d; --ash: #b9cdc2; --mist: #f5ecda; --branco: #fffaf0;
+  --coral: #f0555a; --ember: #4b1a1e; --verde: #62d796;
+  --azevinho: #c22e35; --ouro: #f2c14e; --accent: var(--ouro);
+  --tecla: rgba(255,250,240,.06) 0 1px 0 0 inset, rgba(185,205,194,.16) 0 0 0 1px;
+}
+
+/* ações */
+[data-tema="natal"] button.primario { background: var(--azevinho); border-color: var(--azevinho); color: #fff; }
+[data-tema="natal"] button.primario:hover { background: #d63b42; border-color: #d63b42; color: #fff; }
+[data-tema="natal"] :is(button, input, select):focus-visible { outline-color: var(--ouro); }
+
+/* marca e barra: a árvore no lugar do losango e a listra de bengala doce */
+[data-tema="natal"] .losango { width: 24px; height: 24px; background: url(natal/arvore.svg) center / contain no-repeat; border-radius: 0; transform: none; box-shadow: none; }
+[data-tema="natal"] .barra-topo { background: rgba(11,28,21,.92); backdrop-filter: none; border-bottom: 4px solid;
+  border-image: repeating-linear-gradient(115deg, var(--azevinho) 0 10px, #f7efe2 10px 20px) 4; }
+
+/* tela inicial */
+[data-tema="natal"] #inicio { position: relative; background:
+  radial-gradient(900px 460px at 82% -8%, rgba(242,193,78,.10), transparent 70%),
+  radial-gradient(800px 420px at 8% 0%, rgba(194,46,53,.16), transparent 70%), var(--void); }
+[data-tema="natal"] #neve { display: block; position: fixed; inset: 0; pointer-events: none; }
+[data-tema="natal"] #inicio > :not(#neve) { position: relative; }
+[data-tema="natal"] .luzes { display: block; height: 34px; margin-bottom: -10px; pointer-events: none; }
+[data-tema="natal"] .luzes::before, [data-tema="natal"] .luzes::after { content: ''; position: absolute; inset: 0; background: url(natal/luzes-a.svg) repeat-x; }
+[data-tema="natal"] .luzes::after { background-image: url(natal/luzes-b.svg); }
+@media (prefers-reduced-motion: no-preference) {
+  /* em degraus: só redesenha duas vezes por ciclo */
+  [data-tema="natal"] .luzes::after { animation: piscar 2.4s steps(1) infinite; }
+  [data-tema="natal"][data-parado] .luzes::after { animation-play-state: paused; }
+  @keyframes piscar { 50% { opacity: .35; } }
+}
+
+/* neve acumulada nos cartões e gorro na foto */
+[data-tema="natal"] #inicio .cartao { position: relative; }
+[data-tema="natal"] #inicio .cartao::before { content: ''; position: absolute; top: -5px; left: 12px; right: 12px; height: 14px;
+  background: url(natal/neve.svg) round; background-size: 180px 14px; background-repeat: round no-repeat; border-radius: 6px 6px 0 0; pointer-events: none; }
+[data-tema="natal"] .perfil-topo { position: relative; }
+[data-tema="natal"] .perfil-topo::before { content: ''; position: absolute; z-index: 1; top: calc(50% - 60px); left: -10px; width: 58px; height: 44px;
+  background: url(natal/gorro.svg) center / contain no-repeat; transform: rotate(-24deg) scaleX(-1); pointer-events: none; }
+
+/* sala: só cor, nada se mexe por cima dos vídeos */
+[data-tema="natal"] .vazio .ic { color: var(--ouro); }
+[data-tema="natal"] .meus .meu-capa, [data-tema="natal"] .minha-previa .olho { background: rgba(6,19,14,.84); }
+[data-tema="natal"] .dialogo::backdrop { background: rgba(4,12,9,.78); backdrop-filter: none; }

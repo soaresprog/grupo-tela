@@ -6,12 +6,15 @@
 <title>Go Nate</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='3' y='3' width='10' height='10' rx='2' transform='rotate(45 8 8)' fill='%23ff6363'/></svg>">
 <link rel="stylesheet" href="estilo.css">
+<link rel="stylesheet" href="natal.css">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob: mediastream:; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; font-src 'self'">
+<script src="natal.js"></script>
 </head>
 <body>
 
 <!-- ============ TELA INICIAL ============ -->
 <section id="inicio">
+  <canvas id="neve" aria-hidden="true"></canvas>
   <header class="barra-topo">
     <div class="marca"><span class="losango"></span>Go Nate <span id="versao" class="mono fraco"></span></div>
     <div class="topo-direita">
@@ -20,6 +23,7 @@
     </div>
   </header>
 
+  <div class="luzes" aria-hidden="true"></div>
   <div class="inicio-grade">
     <!-- perfil -->
     <section class="cartao" id="cartao-perfil">
@@ -206,6 +210,13 @@
 <dialog id="dlg-config" class="dialogo">
   <form method="dialog" id="form-config">
     <h2>Configurações</h2>
+    <section class="secao-config">
+      <h3 class="olho">Aparência</h3>
+      <label class="campo">Tema
+        <select id="cfg-tema"><option value="natal">Natal</option><option value="classico">Clássico</option></select>
+      </label>
+      <p class="dica">No Natal, a neve cai só na tela inicial e para quando você está em outra janela.</p>
+    </section>
     <section class="secao-config">
       <h3 class="olho">Captura de tela</h3>
       <label class="campo">Método de captura

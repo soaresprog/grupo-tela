@@ -62,6 +62,12 @@ No topo da tela inicial aparece se as salas deste PC estão abertas para os amig
     aberto; ao abrir, as salas permanentes voltam a ficar acessíveis sozinhas (a menos que você tenha clicado em **Parar**).
     Todos precisam da versão 3.3 ou mais nova.
 
+### Tema de Natal
+
+Ligado por padrão; volta ao clássico em **Configurações → Aparência**. Fica em `web/natal.css`, `web/natal.js` e
+`web/natal/`. A neve só cai na tela inicial e com a janela em foco, para não pesar durante o jogo. A árvore é do
+Tabler Icons (MIT), pelo catálogo VIU.
+
 ### Quem pode entrar
 
 - **Sala permanente**: na primeira vez, quem hospeda vê "Fulano quer entrar" e escolhe **Aceitar**, **Recusar** ou
