@@ -60,7 +60,7 @@ func montar(t *testing.T) (*redeFalsa, *anfitriao, *sinalizacao, string) {
 		t.Fatal(err)
 	}
 	s := novaSinalizacao("")
-	s.fixo = prefixoCodigo + enc.id
+	s.fixo, s.dono = prefixoCodigo+enc.id, enc.id
 	srv := httptest.NewServer(s.handler(false))
 	t.Cleanup(srv.Close)
 	a := novoAnfitriao(rede, enc, strings.TrimPrefix(srv.URL, "http://"))
@@ -96,8 +96,11 @@ func entrarNaSala(t *testing.T, rede transporte, id, sala, foto string) *websock
 		t.Fatal(err)
 	}
 	ws.SetReadLimit(1 << 20)
-	b, _ := json.Marshal(map[string]any{"t": "ola", "perfil": perfil{UID: "uid-" + aleatorio(10), Nome: "Beto", Cor: "#ff6363", Foto: foto}})
-	ws.Write(context.Background(), websocket.MessageText, b)
+	if sala == "NADA1" {
+		return ws
+	}
+	c := &clienteTeste{t, ws, context.Background()}
+	c.apresentar(chaveDe("uid-do-beto"), sala, perfil{UID: "uid-do-beto", Nome: "Beto", Cor: "#ff6363", Foto: foto})
 	return ws
 }
 
@@ -116,6 +119,7 @@ func TestMQTTEntrarConversarEFechar(t *testing.T) {
 	rede, a, s, id := montar(t)
 	rede.mexer = func(string, []byte) int { return 2 } // tudo chega repetido
 	s.criarSala("Turma", "TURMA", true)
+	s.salas["TURMA"].Acessos[chaveDe("uid-do-beto").id] = acesso{"Beto", acessoLiberado, 1}
 	foto := "data:image/jpeg;base64," + strings.Repeat("QUJD", 12000) // 48 KB
 	ws := entrarNaSala(t, rede, id, "TURMA", foto)
 	m, err := lerWS(t, ws)
@@ -168,7 +172,7 @@ func TestMQTTSalaInexistenteEAnfitriaoFora(t *testing.T) {
 
 func TestMQTTPacotePerdidoFechaParaReconectar(t *testing.T) {
 	rede, _, s, id := montar(t)
-	s.criarSala("", "TURMA", true)
+	s.criarSala("", "TURMA", false)
 	ws := entrarNaSala(t, rede, id, "TURMA", "")
 	if _, err := lerWS(t, ws); err != nil {
 		t.Fatal(err)

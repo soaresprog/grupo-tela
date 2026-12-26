@@ -62,6 +62,17 @@ No topo da tela inicial aparece se as salas deste PC estão abertas para os amig
     aberto; ao abrir, as salas permanentes voltam a ficar acessíveis sozinhas (a menos que você tenha clicado em **Parar**).
     Todos precisam da versão 3.3 ou mais nova.
 
+### Quem pode entrar
+
+- **Sala permanente**: na primeira vez, quem hospeda vê "Fulano quer entrar" e escolhe **Aceitar**, **Recusar** ou
+  **Bloquear**. Depois de aceito, aquele PC entra direto. O nome não prova nada: confirme com a pessoa.
+- **Sala temporária**: basta o código, mas dá para remover e bloquear.
+- **Remover** e **Bloquear** ficam ao lado de cada pessoa, em **Na sala**, e no botão **Quem pode entrar** da lista de
+  salas (lá também se desbloqueia). Removido precisa pedir de novo; bloqueado nem consegue pedir.
+- Cada PC prova quem é assinando um desafio com a própria chave (`acesso.go`); copiar nome, foto ou identificador não
+  adianta. Quem apagar os dados do programa vira um PC novo: volta a precisar de aprovação na sala permanente.
+- As decisões ficam em `salas.json`. O modo `-servidor` não tem janela para aceitar: aceite antes pelo programa.
+
 ### Como as pessoas se encontram (MQTT, sem conta)
 
 A sinalização e o chat passam por servidores MQTT públicos e grátis (HiveMQ, Mosquitto e EMQX, o primeiro que responder),

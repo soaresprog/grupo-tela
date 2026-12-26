@@ -5,6 +5,8 @@ package main
 // com histórico e validação do perfil. Rode com: go test -run Sinal -v
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/json"
 	"net/http/httptest"
 	"path/filepath"
@@ -32,9 +34,22 @@ func conectarTeste(t *testing.T, srv *httptest.Server, sala string, p perfil) *c
 	}
 	conn.SetReadLimit(1 << 20)
 	t.Cleanup(func() { conn.CloseNow() })
-	b, _ := json.Marshal(map[string]any{"t": "ola", "perfil": p})
-	conn.Write(ctx, websocket.MessageText, b)
-	return &clienteTeste{t, conn, ctx}
+	c := &clienteTeste{t, conn, ctx}
+	c.apresentar(chaveDe(p.UID), sala, p)
+	return c
+}
+
+// chaveDe: cada uid de teste é um PC com a sua chave.
+func chaveDe(uid string) *encontro {
+	h := sha256.Sum256([]byte(uid))
+	k := ed25519.NewKeyFromSeed(h[:])
+	return &encontro{chave: k, id: identidadeDe(k.Public().(ed25519.PublicKey))}
+}
+
+func (c *clienteTeste) apresentar(e *encontro, sala string, p perfil) {
+	d := c.esperar("desafio")
+	pub, ass := e.provar(d["anfitriao"].(string), sala, d["desafio"].(string))
+	c.mandar(map[string]any{"t": "ola", "perfil": p, "pub": pub, "ass": ass})
 }
 
 // esperar lê mensagens até chegar uma do tipo pedido.
@@ -84,7 +99,8 @@ func TestSinalSalaFixaSobreviveReinicio(t *testing.T) {
 	if s2.salaExiste(tmp.Codigo) {
 		t.Fatal("a sala temporária não deveria ser gravada")
 	}
-	// e alguém entra na sala fixa vazia pelo código de sempre
+	// e alguém já aceito entra na sala fixa vazia pelo código de sempre
+	s2.salas["POE2"].Acessos[chaveDe("aparelho-ana-1234").id] = acesso{"Ana", acessoLiberado, 1}
 	srv := httptest.NewServer(s2.handler(true))
 	defer srv.Close()
 	a := conectarTeste(t, srv, "POE2", perfil{UID: "aparelho-ana-1234", Nome: "Ana", Cor: "#59d499"})

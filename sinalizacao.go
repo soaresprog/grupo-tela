@@ -6,6 +6,7 @@
 //   - temporárias: somem alguns minutos depois que todo mundo sai;
 //   - fixas: código fixo, continuam existindo sem ninguém dentro e ficam
 //     gravadas em salas.json (sobrevivem a reinício do programa/PC).
+//
 // Quem entra se conecta pelo túnel ou pela rede local usando o código da sala.
 //
 // Identidade: cada aparelho gera um identificador próprio (uid) e guarda
@@ -91,6 +92,7 @@ type msgChat struct {
 
 type cliente struct {
 	id      int
+	chave   string // identidade provada do PC
 	perfil  perfil
 	estado  json.RawMessage
 	envio   chan []byte
@@ -100,14 +102,15 @@ type cliente struct {
 }
 
 type sala struct {
-	Codigo     string `json:"codigo"`
-	Nome       string `json:"nome"`
-	Permanente bool   `json:"permanente"`
-	CriadaEm   int64  `json:"criadaEm"`
+	Codigo     string            `json:"codigo"`
+	Nome       string            `json:"nome"`
+	Permanente bool              `json:"permanente"`
+	CriadaEm   int64             `json:"criadaEm"`
+	Acessos    map[string]acesso `json:"acessos,omitempty"` // identidade do PC -> decisão
 
-	clientes  map[int]*cliente
-	chat      []msgChat
-	proxChat  int
+	clientes   map[int]*cliente
+	chat       []msgChat
+	proxChat   int
 	vaziaDesde time.Time
 }
 
@@ -123,8 +126,10 @@ type sinalizacao struct {
 	mu      sync.Mutex
 	salas   map[string]*sala
 	proxID  int
-	arquivo string // salas.json (salas fixas)
-	fixo    string // "gn-<identidade>": começo do código das salas deste PC
+	pedidos map[*pedido]bool // esperando quem hospeda aceitar
+	dono    string           // identidade deste PC
+	arquivo string           // salas.json (salas fixas)
+	fixo    string           // "gn-<identidade>": começo do código das salas deste PC
 }
 
 func pastaConfig() string {
@@ -138,7 +143,7 @@ func pastaConfig() string {
 }
 
 func novaSinalizacao(arquivo string) *sinalizacao {
-	s := &sinalizacao{salas: map[string]*sala{}, arquivo: arquivo}
+	s := &sinalizacao{salas: map[string]*sala{}, pedidos: map[*pedido]bool{}, arquivo: arquivo}
 	s.carregar()
 	go s.faxina()
 	return s
@@ -164,6 +169,9 @@ func (s *sinalizacao) carregar() {
 		}
 		sl.Permanente = true
 		sl.clientes = map[int]*cliente{}
+		if sl.Acessos == nil {
+			sl.Acessos = map[string]acesso{}
+		}
 		s.salas[sl.Codigo] = sl
 	}
 	log.Printf("%d sala(s) fixa(s) carregada(s) de %s", len(lista), s.arquivo)
@@ -248,7 +256,7 @@ func (s *sinalizacao) criarSala(nome, codigo string, permanente bool) (*sala, er
 		}
 	}
 	sl := &sala{Codigo: codigo, Nome: nome, Permanente: permanente, CriadaEm: time.Now().UnixMilli(),
-		clientes: map[int]*cliente{}, vaziaDesde: time.Now()}
+		Acessos: map[string]acesso{}, clientes: map[int]*cliente{}, vaziaDesde: time.Now()}
 	s.salas[codigo] = sl
 	if permanente {
 		if err := s.gravar(); err != nil {
@@ -269,6 +277,11 @@ func (s *sinalizacao) apagarSala(codigo string) error {
 		return errors.New("sala não encontrada")
 	}
 	delete(s.salas, sl.Codigo)
+	for p := range s.pedidos {
+		if p.sala == sl {
+			s.resolverPedido(p, errors.New("a sala foi apagada"))
+		}
+	}
 	var err error
 	if sl.Permanente {
 		err = s.gravar()
@@ -289,6 +302,9 @@ func (s *sinalizacao) apagarSala(codigo string) error {
 func (s *sinalizacao) derrubarExternos() {
 	s.mu.Lock()
 	var cs []*cliente
+	for p := range s.pedidos {
+		s.resolverPedido(p, errors.New("quem hospeda fechou as salas"))
+	}
 	for _, sl := range s.salas {
 		for _, c := range sl.clientes {
 			if c.externo {
@@ -361,18 +377,21 @@ type parInfo struct {
 	Estado json.RawMessage `json:"estado,omitempty"`
 }
 
-func (s *sinalizacao) entrar(codigo string, p perfil, conn *websocket.Conn, externo bool) (*cliente, error) {
+func (s *sinalizacao) entrar(codigo, chave string, p perfil, conn *websocket.Conn, externo bool) (*cliente, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sl := s.salas[codigo]
 	if sl == nil {
 		return nil, errors.New("sala não encontrada")
 	}
+	if e := sl.Acessos[chave].Estado; chave != s.dono && (e == acessoBloqueado || sl.Permanente && e != acessoLiberado) {
+		return nil, errors.New("quem hospeda não liberou a sua entrada") // mudou de ideia no meio do caminho
+	}
 	// O mesmo aparelho entrando de novo (recarregou, caiu a rede): troca a
 	// conexão antiga pela nova em vez de aparecer duas vezes.
 	var antigo *cliente
 	for _, o := range sl.clientes {
-		if o.perfil.UID == p.UID {
+		if o.chave == chave { // pela chave: o uid todo mundo da sala vê e poderia copiar
 			antigo = o
 		}
 	}
@@ -384,7 +403,7 @@ func (s *sinalizacao) entrar(codigo string, p perfil, conn *websocket.Conn, exte
 		go antigo.conn.Close(websocket.StatusPolicyViolation, "você entrou de novo em outra janela")
 	}
 	s.proxID++
-	c := &cliente{id: s.proxID, perfil: p, envio: make(chan []byte, 512), conn: conn, externo: externo, sala: sl}
+	c := &cliente{id: s.proxID, chave: chave, perfil: p, envio: make(chan []byte, 512), conn: conn, externo: externo, sala: sl}
 	pares := []parInfo{}
 	for _, o := range sl.clientes {
 		pares = append(pares, parInfo{o.id, o.perfil, o.estado})
@@ -428,6 +447,8 @@ type msgCliente struct {
 	Dados  json.RawMessage `json:"dados"`
 	Texto  string          `json:"texto"`
 	Perfil *perfil         `json:"perfil"`
+	Pub    []byte          `json:"pub"` // resposta do desafio (só no "ola")
+	Ass    []byte          `json:"ass"`
 }
 
 func (s *sinalizacao) tratar(c *cliente, m msgCliente) {
@@ -538,11 +559,35 @@ func (s *sinalizacao) ws(w http.ResponseWriter, r *http.Request, externo bool) {
 		conn.Close(websocket.StatusPolicyViolation, "recusado")
 	}
 
-	// A primeira mensagem tem que ser o perfil ("ola").
-	octx, oc := context.WithTimeout(ctx, 10*time.Second)
-	_, b, err := conn.Read(octx)
-	oc()
-	if err != nil {
+	// Um leitor só durante a conexão inteira: quem espera a aprovação também
+	// precisa ser lido, para o ping funcionar e a desistência ser percebida.
+	recebidas := make(chan []byte)
+	go func() {
+		defer cancelar()
+		for {
+			_, b, err := conn.Read(ctx)
+			if err != nil {
+				return
+			}
+			select {
+			case recebidas <- b:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	desafio := novoDesafio()
+	b, _ := json.Marshal(map[string]any{"t": "desafio", "desafio": desafio, "anfitriao": s.dono})
+	conn.Write(ctx, websocket.MessageText, b)
+
+	// A primeira mensagem tem que ser o perfil ("ola"), com a resposta do desafio.
+	select {
+	case b = <-recebidas:
+	case <-ctx.Done():
+		conn.CloseNow()
+		return
+	case <-time.After(20 * time.Second):
 		conn.CloseNow()
 		return
 	}
@@ -556,7 +601,26 @@ func (s *sinalizacao) ws(w http.ResponseWriter, r *http.Request, externo bool) {
 		fechar(err.Error())
 		return
 	}
-	c, err := s.entrar(codigo, p, conn, externo)
+	chave := s.dono // a janela deste PC
+	if externo {
+		if chave, err = conferirProva(s.dono, codigo, desafio, ola.Pub, ola.Ass); err != nil {
+			fechar(err.Error())
+			return
+		}
+		ped, err := s.pedirEntrada(codigo, chave, p)
+		if err == nil && ped != nil {
+			err = s.esperarDecisao(ctx, conn, ped, recebidas)
+		}
+		if ctx.Err() != nil {
+			conn.CloseNow()
+			return
+		}
+		if err != nil {
+			fechar(err.Error())
+			return
+		}
+	}
+	c, err := s.entrar(codigo, chave, p, conn, externo)
 	if err != nil {
 		fechar(err.Error())
 		return
@@ -590,15 +654,54 @@ func (s *sinalizacao) ws(w http.ResponseWriter, r *http.Request, externo bool) {
 		}
 	}()
 
-	for { // leitor
-		_, b, err := conn.Read(ctx)
-		if err != nil {
-			break
-		}
-		var m msgCliente
-		if json.Unmarshal(b, &m) == nil {
-			s.tratar(c, m)
+	for {
+		select {
+		case b := <-recebidas:
+			var m msgCliente
+			if json.Unmarshal(b, &m) == nil {
+				s.tratar(c, m)
+			}
+		case <-ctx.Done():
+			conn.CloseNow()
+			return
 		}
 	}
-	conn.CloseNow()
+}
+
+// esperarDecisao segura a conexão até quem hospeda aceitar ou recusar.
+func (s *sinalizacao) esperarDecisao(ctx context.Context, conn *websocket.Conn, p *pedido, recebidas <-chan []byte) error {
+	defer s.desistir(p)
+	log.Printf("sala %s: %q (%s) quer entrar", p.sala.Codigo, p.perfil.Nome, p.chave)
+	b, _ := json.Marshal(map[string]any{"t": "esperando", "nome": p.sala.Nome})
+	conn.Write(ctx, websocket.MessageText, b)
+	ping := time.NewTicker(intervaloPing)
+	defer ping.Stop()
+	limite := time.After(esperaPedido)
+	for {
+		select {
+		case err := <-p.fim:
+			return err
+		case <-recebidas: // ainda não entrou: nada do que manda vale
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-limite:
+			return errors.New("quem hospeda não respondeu ao seu pedido; tente de novo mais tarde")
+		case <-ping.C:
+			pctx, pc := context.WithTimeout(ctx, 15*time.Second)
+			err := conn.Ping(pctx)
+			pc()
+			if err != nil {
+				return err
+			}
+		}
+	}
+}
+
+// expulsar manda o motivo e fecha.
+func (c *cliente) expulsar(msg string) {
+	ctx, cancelar := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelar()
+	b, _ := json.Marshal(map[string]any{"t": "erro", "msg": msg})
+	c.conn.Write(ctx, websocket.MessageText, b)
+	c.conn.Close(websocket.StatusPolicyViolation, "recusado")
 }

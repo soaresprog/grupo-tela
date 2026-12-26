@@ -290,3 +290,15 @@ body.em-tela-cheia .aviso-atualizacao { display: none; }
   z-index: 60; border-radius: 0 !important; margin: 0 !important; background: #000; }
 .maxi video { width: 100%; height: 100%; max-height: none; object-fit: contain; }
 .minha-previa.maxi { display: flex; align-items: center; justify-content: center; border: 0; }
+
+/* pedidos para entrar e controle de acesso */
+.pedidos { position: fixed; top: 68px; right: 16px; z-index: 80; width: min(360px, calc(100vw - 32px)); display: flex; flex-direction: column; gap: 8px; }
+.pedido { background: var(--obsidian); border-radius: var(--r-cartao); box-shadow: var(--tecla), rgba(0,0,0,.5) 0 8px 32px; padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.pedido .quem { display: flex; align-items: center; gap: 12px; }
+.pedido .quem div { min-width: 0; overflow-wrap: anywhere; }
+.pedido .quem p { margin: 2px 0 0; font-size: 12px; color: var(--ash); }
+.pedido .linha-botoes { display: flex; gap: 8px; flex-wrap: wrap; }
+.espera-aprovacao { margin: 12px 16px 0; padding: 12px 16px; border-radius: 12px; background: var(--obsidian); box-shadow: var(--brilho); color: var(--mist); }
+#lista-acesso { max-height: 320px; overflow-y: auto; }
+.pessoas .b-acesso { padding: 4px; }
+.pessoas .b-acesso .ic { width: 14px; height: 14px; }

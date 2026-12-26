@@ -187,7 +187,7 @@ async function iniciar() {
     const fixa = tipoSala() === 'fixa';
     $('#campo-codigo').hidden = !fixa;
     $('#dica-tipo').textContent = fixa
-      ? 'Permanente: o código nunca muda e a sala continua existindo mesmo vazia. Os amigos entram quando o seu Go Nate estiver aberto.'
+      ? 'Permanente: o código nunca muda e a sala continua existindo mesmo vazia. Os amigos entram quando o seu Go Nate estiver aberto, e você aceita cada um na primeira vez.'
       : 'Temporária: some alguns minutos depois que todo mundo sai.';
   };
   document.querySelectorAll('input[name="tipo-sala"]').forEach((r) => { r.onchange = mostrarTipo; });
@@ -232,6 +232,8 @@ async function iniciar() {
     const e = await api('estado').catch(() => null);
     if (e && e.versao) { estadoApp = e; renderCabecalhoSala(); }
   }, 10000);
+
+  verPedidos(); setInterval(verPedidos, 2000);
 
   // a janela foi recarregada com uma sala aberta: volta para ela
   const salva = sessionStorage.getItem('gt-sala');
@@ -339,7 +341,9 @@ function renderSalas() {
       if (!confirm(s.permanente ? `Apagar a sala fixa “${s.nome}”? O código deixa de funcionar.` : `Encerrar a sala “${s.nome}”?`)) return;
       await api('apagar', { codigo: s.codigo }); atualizarInicio();
     };
-    li.append(ic, info, entrar, cop, apagar);
+    const acesso = botao('users', 'Quem pode entrar');
+    acesso.onclick = () => abrirAcesso(s);
+    li.append(ic, info, entrar, cop, acesso, apagar);
     ul.appendChild(li);
   }
 }
@@ -445,7 +449,7 @@ function renderCabecalhoSala() {
   $('#sala-modo').textContent = !sala.anfitriao ? '' : !h ? '· só neste PC (abra para os amigos na tela inicial)'
     : h.modo === 'lan' ? '· sua sala, rede local' : '· sua sala, pela internet';
   $('#btn-sair').lastElementChild.textContent = sala.anfitriao && !sala.permanente ? 'Encerrar sala' : 'Sair';
-  document.title = (sala.nome ? sala.nome + ' — ' : '') + 'Go Nate';
+  document.title = ($('#pedidos').hidden ? '' : '● ') + (sala.nome ? sala.nome + ' — ' : '') + 'Go Nate';
 }
 
 async function sairDaSala() {
@@ -472,8 +476,23 @@ function conectar() {
   if (sala.fixo && !jaConectou) toast('Procurando a sala…', 15000);
   const este = new WebSocket(sala.url);
   ws = este;
-  este.onopen = () => este.send(JSON.stringify({ t: 'ola', perfil }));
-  este.onmessage = (e) => { if (este === ws) tratar(JSON.parse(e.data)); };
+  // Quem hospeda manda um desafio e este PC responde assinado (acesso.go). Versões
+  // antigas não mandam: nos códigos antigos, segue sem ele depois de um tempo.
+  let apresentado = false;
+  const apresentar = (prova) => {
+    if (apresentado || este.readyState !== 1) return;
+    apresentado = true;
+    este.send(JSON.stringify({ t: 'ola', perfil, ...prova }));
+  };
+  este.onopen = () => { if (!sala.fixo) setTimeout(() => apresentar({}), 3000); };
+  este.onmessage = async (e) => {
+    if (este !== ws) return;
+    const m = JSON.parse(e.data);
+    if (m.t !== 'desafio') return tratar(m);
+    if (sala.anfitriao) return apresentar({});
+    const r = await api('provar', { anfitriao: sala.fixo || m.anfitriao, sala: sala.codigo, desafio: m.desafio }).catch(() => ({}));
+    apresentar({ pub: r.pub, ass: r.ass });
+  };
   este.onclose = (e) => {
     if (este !== ws) return;   // conexão antiga, já substituída
     for (const id of [...pares.keys()]) fecharPar(id);
@@ -493,9 +512,91 @@ function conectar() {
   };
 }
 
+function mostrarEspera(txt) {
+  $('#espera-aprovacao').textContent = txt;
+  $('#espera-aprovacao').hidden = !txt;
+  if (txt || sala?.anfitriao === false) for (const b of ['#btn-compartilhar', '#btn-musica']) $(b).disabled = !!txt || (b === '#btn-compartilhar' && !podeCompartilhar());
+}
+
+// ---------------- quem pode entrar (só para quem hospeda) ----------------
+
+async function mudarAcesso(acao, dados) {
+  const r = await api('acesso', { acao, ...dados }).catch(() => ({ erro: 'o programa não respondeu' }));
+  if (r.erro) toast('Não deu certo: ' + r.erro + '.');
+  else renderPedidos(r.pedidos);
+  return r;
+}
+function confirmarAcesso(acao, nome, nomeSala) {
+  return confirm(acao === 'bloquear'
+    ? `Bloquear ${nome} em “${nomeSala}”? A pessoa sai agora e não consegue mais pedir para entrar.`
+    : `Remover ${nome} de “${nomeSala}”? A pessoa sai agora e precisa da sua aprovação para voltar.`);
+}
+let pedidosVistos = '';
+function renderPedidos(lista) {
+  const chave = JSON.stringify(lista.map((p) => [p.sala, p.chave, p.nome]));
+  if (chave === pedidosVistos) return;   // não recria os botões embaixo do mouse
+  pedidosVistos = chave;
+  const box = $('#pedidos');
+  box.replaceChildren();
+  box.hidden = !lista.length;
+  for (const p of lista) {
+    const c = el('div', 'pedido');
+    const quem = el('div', 'quem'), txt = el('div');
+    txt.append(el('b', '', `${p.nome} quer entrar`), el('p', '', `Sala “${p.nomeSala}”. Aceite só se souber quem é: qualquer um pode usar esse nome.`));
+    quem.append(avatar(p, 40), txt);
+    const bs = el('div', 'linha-botoes');
+    for (const [acao, rot, cls] of [['aceitar', 'Aceitar', 'primario'], ['recusar', 'Recusar', 'fantasma'], ['bloquear', 'Bloquear', 'fantasma perigo']]) {
+      const b = el('button', cls, rot); b.type = 'button'; b.dataset.acao = acao;
+      b.onclick = () => mudarAcesso(acao, { sala: p.sala, chave: p.chave });
+      bs.appendChild(b);
+    }
+    c.append(quem, bs);
+    box.appendChild(c);
+  }
+  if (lista.length) { const t = document.title.replace(/^● /, ''); document.title = '● ' + t; }
+  else document.title = document.title.replace(/^● /, '');
+}
+async function verPedidos() {
+  const r = await api('acesso').catch(() => null);
+  if (r && r.pedidos) renderPedidos(r.pedidos);
+}
+async function abrirAcesso(s) {
+  $('#acesso-sala').textContent = s.nome;
+  const desenhar = (r) => {
+    const ul = $('#lista-acesso');
+    ul.replaceChildren();
+    const lista = (r.pessoas || []).filter((p) => p.sala === s.codigo);
+    $('#sem-acesso').hidden = lista.length > 0;
+    for (const p of lista) {
+      const li = el('li'), info = el('div', 'sala-info');
+      info.append(el('b', '', p.nome), el('span', '', p.estado === 'bloqueado' ? 'bloqueado' : 'pode entrar'));
+      li.appendChild(info);
+      const acoes = p.estado === 'bloqueado' ? [['desbloquear', 'Desbloquear', 'fantasma']] : [['remover', 'Remover', 'fantasma'], ['bloquear', 'Bloquear', 'fantasma perigo']];
+      for (const [acao, rot, cls] of acoes) {
+        const b = el('button', cls, rot); b.type = 'button'; b.dataset.acao = acao;
+        b.onclick = async () => {
+          if (acao !== 'desbloquear' && !confirmarAcesso(acao, p.nome, s.nome)) return;
+          const n = await mudarAcesso(acao, { sala: s.codigo, chave: p.chave });
+          if (!n.erro) desenhar(n);
+        };
+        li.appendChild(b);
+      }
+      ul.appendChild(li);
+    }
+  };
+  desenhar(await api('acesso').catch(() => ({})));
+  if (!$('#dlg-acesso').open) $('#dlg-acesso').showModal();
+}
+
 function tratar(m) {
   switch (m.t) {
+    case 'esperando':
+      tentativas = 0; toastEl.hidden = true;
+      $('#sala-nome').textContent = m.nome || 'Sala';
+      mostrarEspera('Pedido enviado. Esperando quem hospeda aceitar a sua entrada…');
+      break;
     case 'bemvindo':
+      mostrarEspera('');
       meuId = m.id; jaConectou = true; tentativas = 0; toastEl.hidden = true;
       if (m.sala) { sala.nome = m.sala.nome; sala.permanente = m.sala.permanente;
         if (!sala.anfitriao && m.sala.codigoFixo) {
@@ -551,7 +652,7 @@ function tratar(m) {
       break;
     case 'erro':
       saindo = true;
-      voltarInicio(m.msg);
+      voltarInicio(m.msg[0].toUpperCase() + m.msg.slice(1) + (/[.)]$/.test(m.msg) ? '' : '.'));
       break;
   }
 }
@@ -1298,6 +1399,14 @@ function renderPessoas() {
     const n = Array.isArray(p.estado?.telas) ? p.estado.telas.length : 0;
     const txt = n && cs === 'connected' ? `● ao vivo${n > 1 ? ' ×' + n : ''}` : cs === 'new' ? '' : nomes[cs] || cs;
     const li = linha(p.perfil, txt, cs === 'connected' ? 'ok' : cs === 'failed' ? 'ruim' : '');
+    if (sala?.anfitriao) {
+      for (const [acao, ic, rot] of [['remover', 'user-minus', 'Remover'], ['bloquear', 'ban', 'Bloquear']]) {
+        const b = botao(ic, `${rot} ${p.perfil.nome}`, 'fantasma icone-so perigo b-acesso');
+        b.dataset.acao = acao;
+        b.onclick = () => { if (confirmarAcesso(acao, p.perfil.nome, sala.nome)) mudarAcesso(acao, { sala: sala.codigo, id: p.id }); };
+        li.appendChild(b);
+      }
+    }
     if (cs === 'failed') li.title = 'A conexão direta falhou (NAT/firewall). Um servidor TURN resolve — veja o README.';
     if (p.tiles.size) {
       const oculto = ocultos.pessoas.has(p.perfil.uid);

@@ -323,7 +323,7 @@ func (a *app) api(w http.ResponseWriter, r *http.Request, hostUI string) {
 		a.apiAudio(w, r)
 		return
 	}
-	somenteLeitura := r.URL.Path == "/api/estado" || r.URL.Path == "/api/atualizacao" || r.URL.Path == "/api/config"
+	somenteLeitura := r.URL.Path == "/api/estado" || r.URL.Path == "/api/atualizacao" || r.URL.Path == "/api/config" || r.URL.Path == "/api/acesso"
 	if !somenteLeitura && r.Method != "POST" {
 		http.Error(w, "use POST", 405)
 		return
@@ -392,6 +392,10 @@ func (a *app) api(w http.ResponseWriter, r *http.Request, hostUI string) {
 			lembrarAbertura(pedido.Modo)
 		}
 		responderJSON(w, st, res)
+	case "/api/acesso":
+		a.apiAcesso(w, r)
+	case "/api/provar":
+		a.apiProvar(w, r)
 	case "/api/parar":
 		lembrarAbertura("")
 		a.pararHospedagem()
@@ -476,7 +480,7 @@ func main() {
 		log.Printf("código permanente desligado: %v", err)
 		a.enc = nil
 	} else {
-		a.sinal.fixo = prefixoCodigo + a.enc.id
+		a.sinal.fixo, a.sinal.dono = prefixoCodigo+a.enc.id, a.enc.id
 		a.anf = novoAnfitriao(a.rede, a.enc, "")
 	}
 	if *servidor || os.Getenv("GN_SEM_ATUALIZACAO") == "1" {
