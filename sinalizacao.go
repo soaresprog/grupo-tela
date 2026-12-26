@@ -124,7 +124,7 @@ type sinalizacao struct {
 	salas   map[string]*sala
 	proxID  int
 	arquivo string // salas.json (salas fixas)
-	fixo    string // "fixo-<identidade>": começo do código das salas permanentes
+	fixo    string // "gn-<identidade>": começo do código das salas deste PC
 }
 
 func pastaConfig() string {
@@ -501,7 +501,7 @@ func (s *sinalizacao) handler(externo bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		// Pelo túnel a conexão chega de 127.0.0.1, mas o cloudflared marca com Cf-Ray.
-		s.ws(w, r, externo || r.Header.Get("Cf-Ray") != "" || r.Header.Get("Cf-Connecting-Ip") != "")
+		s.ws(w, r, externo || r.Header.Get(cabecalhoPonte) != "" || r.Header.Get("Cf-Ray") != "" || r.Header.Get("Cf-Connecting-Ip") != "")
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")

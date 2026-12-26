@@ -1,14 +1,10 @@
-// Ponto de encontro: faz o código das salas permanentes não mudar nunca.
+// Identidade do PC e ponto de encontro de reserva.
 //
-// O endereço do túnel rápido da Cloudflare é sorteado a cada abertura. Por isso
-// cada PC tem uma identidade própria (chave Ed25519 em chave-salas.json) e o
-// código permanente é "fixo-<identidade>-<SALA>". Quem hospeda publica o
-// endereço do momento num tópico do ntfy (grátis, sem conta); quem entra lê o
-// tópico e descobre o endereço atual.
-//
-// O serviço só vê um texto cifrado num tópico de nome aleatório: a chave que
-// cifra e o nome do tópico saem da identidade, que só quem tem o código sabe.
-// O anúncio é assinado, então ter o código não permite se passar pelo anfitrião.
+// Cada PC tem uma chave Ed25519 própria (chave-salas.json); o código das salas é
+// "gn-<identidade>-<SALA>" e por isso não muda nunca. Normalmente a identidade
+// basta para achar o anfitrião (mqtt.go). Só quando nenhum servidor MQTT responde
+// é que ele abre o túnel da Cloudflare, cujo endereço é sorteado: aí publica o
+// endereço do momento, cifrado e assinado, num tópico do ntfy (grátis, sem conta).
 package main
 
 import (
@@ -35,10 +31,10 @@ import (
 )
 
 const (
-	encontroPadrao    = "https://ntfy.sh"
-	intervaloAnuncio  = 30 * time.Minute
-	validadeAnuncio   = "100m" // anúncio mais velho que isso = anfitrião sumiu
-	prefixoPermanente = "fixo-"
+	encontroPadrao   = "https://ntfy.sh"
+	intervaloAnuncio = 30 * time.Minute
+	validadeAnuncio  = "100m" // anúncio mais velho que isso = anfitrião sumiu
+	prefixoCodigo    = "gn-"
 )
 
 var (
@@ -51,7 +47,6 @@ type encontro struct {
 	servidor string
 	chave    ed25519.PrivateKey
 	id       string
-	http     *http.Client
 }
 
 type anuncio struct {
@@ -95,9 +90,10 @@ func novoEncontro(arquivo, servidor string) (*encontro, error) {
 		return nil, fmt.Errorf("%s está ilegível", arquivo)
 	}
 	chave := ed25519.NewKeyFromSeed(g.Semente)
-	return &encontro{servidor: servidor, chave: chave, id: identidadeDe(chave.Public().(ed25519.PublicKey)),
-		http: &http.Client{Timeout: 10 * time.Second}}, nil
+	return &encontro{servidor: servidor, chave: chave, id: identidadeDe(chave.Public().(ed25519.PublicKey))}, nil
 }
+
+var clienteEncontro = &http.Client{Timeout: 10 * time.Second}
 
 func topicoDe(id string) string {
 	h := sha256.Sum256([]byte("go-nate topico " + id))
@@ -124,7 +120,7 @@ func (e *encontro) anunciar(ctx context.Context, endereco string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := e.http.Do(req)
+	resp, err := clienteEncontro.Do(req)
 	if err != nil {
 		return err
 	}
@@ -155,15 +151,15 @@ func abrirAnuncio(id, texto string) (string, bool) {
 }
 
 // resolver descobre o endereço atual do anfitrião com essa identidade.
-func (e *encontro) resolver(ctx context.Context, id string) (string, error) {
+func resolver(ctx context.Context, servidor, id string) (string, error) {
 	if !reIdentidade.MatchString(id) {
 		return "", errors.New("código permanente inválido")
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", e.servidor+"/"+topicoDe(id)+"/json?poll=1&since="+validadeAnuncio, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", servidor+"/"+topicoDe(id)+"/json?poll=1&since="+validadeAnuncio, nil)
 	if err != nil {
 		return "", err
 	}
-	resp, err := e.http.Do(req)
+	resp, err := clienteEncontro.Do(req)
 	if err != nil {
 		return "", errors.New("não consegui procurar a sala (sem internet?)")
 	}

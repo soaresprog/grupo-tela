@@ -41,8 +41,7 @@ só troca as mensagens de conexão e o chat.
 
 1. Abra o Go Nate. Na tela inicial, preencha **Seu perfil** (nome, cor e, se quiser, foto).
 2. **Para hospedar**: clique em **Sala rápida** (ou crie uma **Sala fixa** e clique em **Entrar**).
-   Na primeira vez o programa pergunta se pode baixar o `cloudflared` (programa oficial e grátis
-   da Cloudflare, ~40 MB) para abrir as salas pela internet. Copie o código no topo da sala e mande no grupo.
+   Copie o código no topo da sala e mande no grupo.
 3. **Para entrar**: cole o código em **Entrar na sala de um amigo**.
 4. Na sala: **Compartilhar tela** (pode repetir para mandar mais de uma), **Tocar música**, chat no
    botão de balão. Passe o mouse numa tela para ver som, volume, destacar ⤢ e tela cheia (clique duplo também).
@@ -58,15 +57,18 @@ No topo da tela inicial aparece se as salas deste PC estão abertas para os amig
 - A parte `SALA` é a da sala. Numa **sala fixa** ela nunca muda (pode escolher, ex.: `POE2`).
 - A parte do endereço depende de como você abriu as salas:
   - **Rede local**: fixa (IP do PC + porta 8790). O código inteiro não muda.
-  - **Internet, sala permanente**: `fixo-<identidade do PC>-<SALA>`. **Não muda nunca**, nem reabrindo o programa.
-    O endereço do túnel continua sendo sorteado, mas o Go Nate de quem hospeda publica o atual num ponto de encontro
-    (`ntfy.sh`, grátis e sem conta; cifrado e assinado, ver `encontro.go`) e o de quem entra descobre sozinho. A identidade
-    fica em `~/.config/go-nate/chave-salas.json` (perdeu o arquivo, mudam os códigos). Todos precisam da 3.3 ou mais nova,
-    e quem hospeda precisa estar com o programa aberto. Ao abrir o programa, as salas permanentes voltam a ficar
-    acessíveis sozinhas (a menos que você tenha clicado em **Parar**). `GN_ENCONTRO_URL` troca o servidor ntfy.
-  - **Internet, sala temporária (túnel rápido da Cloudflare)**: o endereço é sorteado cada vez que o programa
-    abre o túnel. O código vale só
-    enquanto o programa estiver aberto; para um código que não muda, crie uma sala permanente.
+  - **Internet**: `gn-<identidade do PC>-<SALA>`. **Não muda nunca**, nem reabrindo o programa. A identidade fica em
+    `~/.config/go-nate/chave-salas.json` (perdeu o arquivo, mudam os códigos). Quem hospeda precisa estar com o Go Nate
+    aberto; ao abrir, as salas permanentes voltam a ficar acessíveis sozinhas (a menos que você tenha clicado em **Parar**).
+    Todos precisam da versão 3.3 ou mais nova.
+
+### Como as pessoas se encontram (MQTT, sem conta)
+
+A sinalização e o chat passam por servidores MQTT públicos e grátis (HiveMQ, Mosquitto e EMQX, o primeiro que responder),
+cifrados de ponta a ponta e assinados por quem hospeda (`mqtt.go`). O vídeo e o som continuam indo direto de PC para PC.
+Os servidores públicos não têm garantia; se nenhum responder, o Go Nate usa de **reserva** o túnel da Cloudflare (aí sim
+precisa do `cloudflared`) e publica o endereço cifrado no `ntfy.sh` (`encontro.go`). Para usar outros servidores:
+`GN_MQTT="ssl://meu.servidor:8883"` (vale para quem hospeda e para quem entra; `nenhum` força a reserva).
 
 ### Salas fixas sempre disponíveis (modo servidor)
 
@@ -75,7 +77,7 @@ fica ligado, use o modo servidor, sem janela:
 
 ```bash
 go-nate -servidor            # rede local, porta 8790; mostra os códigos das salas fixas no log
-go-nate -servidor -tunel     # também pela internet (túnel rápido; o endereço muda a cada início)
+go-nate -servidor -tunel     # também pela internet (código gn-…, não muda)
 ```
 
 As salas fixas ficam em `~/.config/go-nate/salas.json` (Windows: `%AppData%\go-nate\salas.json`).

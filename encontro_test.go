@@ -44,7 +44,7 @@ func TestEncontroCodigoPermanente(t *testing.T) {
 		t.Fatal(err)
 	}
 	beto, _ := novoEncontro(filepath.Join(t.TempDir(), "chave.json"), srv.URL)
-	if _, err := beto.resolver(ctx, ana.id); !errors.Is(err, errFechada) {
+	if _, err := resolver(ctx, srv.URL, ana.id); !errors.Is(err, errFechada) {
 		t.Fatalf("sem anúncio deveria dizer fechada: %v", err)
 	}
 	ana.anunciar(ctx, "tunel-um")
@@ -53,18 +53,18 @@ func TestEncontroCodigoPermanente(t *testing.T) {
 		t.Fatal("a identidade mudou ao reabrir")
 	}
 	ana2.anunciar(ctx, "tunel-dois")
-	if e, err := beto.resolver(ctx, ana.id); err != nil || e != "tunel-dois" {
+	if e, err := resolver(ctx, srv.URL, ana.id); err != nil || e != "tunel-dois" {
 		t.Fatalf("esperava tunel-dois, veio %q %v", e, err)
 	}
 	// Quem só tem o código não consegue publicar um endereço falso.
 	falso := *beto
 	falso.id = ana.id
 	falso.anunciar(ctx, "endereco-falso")
-	if e, _ := beto.resolver(ctx, ana.id); e != "tunel-dois" {
+	if e, _ := resolver(ctx, srv.URL, ana.id); e != "tunel-dois" {
 		t.Fatalf("aceitou anúncio falso: %q", e)
 	}
 	ana2.anunciar(ctx, "")
-	if _, err := beto.resolver(ctx, ana.id); !errors.Is(err, errFechada) {
+	if _, err := resolver(ctx, srv.URL, ana.id); !errors.Is(err, errFechada) {
 		t.Fatalf("depois de fechar: %v", err)
 	}
 }

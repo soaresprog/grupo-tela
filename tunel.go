@@ -7,7 +7,6 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -291,18 +290,11 @@ var transporteTunel = &http.Transport{
 	},
 }
 
-// entrarPeloTunel liga a janela (WebSocket local) à sala de um amigo:
-// /sala-remota?tunel=palavras-do-tunel&sala=CODIGO
-func (a *app) entrarPeloTunel(w http.ResponseWriter, r *http.Request, hostUI string) {
-	q := r.URL.Query()
-	sub := q.Get("tunel")
-	if r.Host != hostUI || subtle.ConstantTimeCompare([]byte(q.Get("t")), []byte(a.token)) != 1 || !reSubTunel.MatchString(sub) {
-		http.Error(w, "proibido", http.StatusForbidden)
-		return
-	}
+// pontePeloTunel repassa o WebSocket da janela para o túnel de um amigo.
+func pontePeloTunel(w http.ResponseWriter, r *http.Request, sub, sala string) {
 	proxy := &httputil.ReverseProxy{Transport: transporteTunel, Rewrite: func(p *httputil.ProxyRequest) {
 		p.Out.URL = &url.URL{Scheme: "https", Host: sub + ".trycloudflare.com", Path: "/ws",
-			RawQuery: url.Values{"sala": {q.Get("sala")}}.Encode()} // o token local não sai deste PC
+			RawQuery: url.Values{"sala": {sala}}.Encode()} // o token local não sai deste PC
 		p.Out.Host = p.Out.URL.Host
 		p.Out.Header.Del("Cookie")
 	}}
