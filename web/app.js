@@ -139,8 +139,9 @@ async function usarFoto(arquivo) {
 
 // ---------------- código da sala ----------------
 // Código = "<endereço>-<SALA>".
-//  · túnel:      palavras-do-tunel-K7Q2XM  -> wss://palavras-do-tunel.trycloudflare.com/ws?sala=K7Q2XM
+//  · versão antiga: palavras-do-tunel-K7Q2XM  -> /sala-remota deste programa, que repassa para wss://palavras-do-tunel.trycloudflare.com/ws
 //  · rede local: 192.168.1.8:8790-K7Q2XM   -> ws://192.168.1.8:8790/ws?sala=K7Q2XM
+//  · internet:   gn-<identidade do PC>-K7Q2XM -> /sala-remota deste programa (servidores MQTT; ver mqtt.go)
 function lerCodigo(txt) {
   txt = String(txt || '').trim().replace(/^[a-z]+:\/\//i, '').replace(/\s+/g, '').replace(/\/+$/, '');
   const i = txt.lastIndexOf('-');
@@ -148,6 +149,8 @@ function lerCodigo(txt) {
   let base = txt.slice(0, i).replace(/\.trycloudflare\.com$/i, '');
   const codigo = txt.slice(i + 1).toUpperCase();
   if (!/^[A-Z0-9]{4,12}$/.test(codigo)) return null;
+  const fixo = base.toLowerCase().match(/^gn-([a-z2-7]{16})$/);
+  if (fixo) return { url: `ws://${location.host}/sala-remota?id=${fixo[1]}&sala=${codigo}&t=${TOKEN}`, fixo: fixo[1], codigo, texto: `gn-${fixo[1]}-${codigo}` };
   if (/[.:]/.test(base)) {
     if (!/^[\w.-]+(:\d+)?$/.test(base)) return null;
     if (!/:\d+$/.test(base)) base += ':8790';
@@ -155,11 +158,12 @@ function lerCodigo(txt) {
   }
   if (!/^[a-z0-9-]+$/i.test(base)) return null;
   base = base.toLowerCase();
-  return { url: `wss://${base}.trycloudflare.com/ws?sala=${codigo}`, codigo, texto: `${base}-${codigo}` };
+  return { url: `ws://${location.host}/sala-remota?tunel=${base}&sala=${codigo}&t=${TOKEN}`, codigo, texto: `${base}-${codigo}` };
 }
 function codigoCompleto(codigo) {
   const h = estadoApp.hospedagem;
-  return h ? `${h.endereco}-${codigo}` : '';
+  if (!h) return '';
+  return `${h.modo === 'internet' && h.fixo ? h.fixo : h.endereco}-${codigo}`;
 }
 
 // ---------------- tela inicial ----------------
@@ -183,7 +187,7 @@ async function iniciar() {
     const fixa = tipoSala() === 'fixa';
     $('#campo-codigo').hidden = !fixa;
     $('#dica-tipo').textContent = fixa
-      ? 'Permanente: código que não muda e continua existindo mesmo vazia. Fica salva neste PC.'
+      ? 'Permanente: o código nunca muda e a sala continua existindo mesmo vazia. Os amigos entram quando o seu Go Nate estiver aberto, e você aceita cada um na primeira vez.'
       : 'Temporária: some alguns minutos depois que todo mundo sai.';
   };
   document.querySelectorAll('input[name="tipo-sala"]').forEach((r) => { r.onchange = mostrarTipo; });
@@ -222,11 +226,19 @@ async function iniciar() {
   $('#versao').textContent = estadoApp.versao ? 'v' + estadoApp.versao : '';
   acompanharAtualizacao();
 
+  setInterval(() => { if (!$('#inicio').hidden) atualizarInicio(); }, 4000);
+  setInterval(async () => { // o túnel pode ter sido reaberto com outro endereço
+    if (!sala || !sala.anfitriao) return;
+    const e = await api('estado').catch(() => null);
+    if (e && e.versao) { estadoApp = e; renderCabecalhoSala(); }
+  }, 10000);
+
+  verPedidos(); setInterval(verPedidos, 2000);
+
   // a janela foi recarregada com uma sala aberta: volta para ela
   const salva = sessionStorage.getItem('gt-sala');
   if (salva && perfil.nome) { try { return abrirSala(JSON.parse(salva)); } catch {} }
   (perfil.nome ? $('#codigo') : $('#nome')).focus();
-  setInterval(() => { if (!$('#inicio').hidden) atualizarInicio(); }, 4000);
 }
 
 async function atualizarInicio() {
@@ -247,6 +259,13 @@ function salvarEntrada(texto) {
   const lista = [texto, ...lerEntradas().filter((t) => t !== texto)].slice(0, 8);
   localStorage.setItem(CHAVE_ENTRADAS, JSON.stringify(lista));
 }
+// Entrou numa sala permanente por um endereço temporário (que deixa de valer):
+// guarda o código que não muda no lugar dos antigos da mesma sala.
+function trocarEntradaPorFixa(codigoFixo, codigo) {
+  const lista = lerEntradas().filter((t) => t.startsWith('gn-') || !t.endsWith('-' + codigo));
+  localStorage.setItem(CHAVE_ENTRADAS, JSON.stringify(lista));
+  salvarEntrada(codigoFixo);
+}
 function renderEntradas() {
   const ul = $('#lista-entradas');
   ul.replaceChildren();
@@ -258,7 +277,7 @@ function renderEntradas() {
     ic.innerHTML = icone('hash');
     const info = el('div', 'sala-info');
     info.appendChild(el('b', 'mono', texto));
-    info.appendChild(el('span', 'mono', 'entrou antes · entrar de novo com este código'));
+    info.appendChild(el('span', 'mono', texto.startsWith('gn-') ? 'entrou antes · o código não muda' : 'código antigo · pode ter mudado'));
     const entrar = el('button', 'primario', 'Entrar'); entrar.type = 'button';
     entrar.onclick = () => entrarComCodigo(texto);
     const tirar = botao('x', 'Tirar esta sala da lista', 'fantasma icone-so');
@@ -322,7 +341,9 @@ function renderSalas() {
       if (!confirm(s.permanente ? `Apagar a sala fixa “${s.nome}”? O código deixa de funcionar.` : `Encerrar a sala “${s.nome}”?`)) return;
       await api('apagar', { codigo: s.codigo }); atualizarInicio();
     };
-    li.append(ic, info, entrar, cop, apagar);
+    const acesso = botao('users', 'Quem pode entrar');
+    acesso.onclick = () => abrirAcesso(s);
+    li.append(ic, info, entrar, cop, acesso, apagar);
     ul.appendChild(li);
   }
 }
@@ -343,12 +364,12 @@ function carregando(msg) {
 
 // hospedar: deixa as salas deste PC acessíveis aos amigos.
 async function hospedar(modo, baixar = false) {
-  carregando(modo === 'internet' ? 'Abrindo as salas na internet… (pode levar uns 20 segundos)' : 'Abrindo as salas na rede local…');
+  carregando(modo === 'internet' ? 'Abrindo as salas na internet… ' : 'Abrindo as salas na rede local…');
   try {
     const r = await api('hospedar', { modo, baixar });
     if (r.precisaBaixar) {
       carregando('');
-      if (confirm('Para abrir a sala pela internet o Go Nate precisa baixar o "cloudflared" ' +
+      if (confirm('Nenhum servidor de encontro respondeu. Para abrir pelo caminho de reserva o Go Nate precisa baixar o "cloudflared" ' +
                   '(programa oficial e gratuito da Cloudflare, uns 40 MB). Só na primeira vez. Baixar agora?'))
         return hospedar(modo, true);
       return false;
@@ -379,12 +400,13 @@ async function criarRapida() {
 }
 
 async function criarFixa() {
+  if (!pegarNome()) return;
   const r = await api('sala', { nome: $('#fixa-nome').value, codigo: $('#fixa-codigo').value, permanente: true });
   if (r.erro) { $('#aviso-inicio').textContent = r.erro; return; }
   $('#fixa-nome').value = ''; $('#fixa-codigo').value = '';
   $('#aviso-inicio').textContent = '';
-  toast(`Sala fixa “${r.nome}” criada (código ${r.codigo}). Ela fica salva mesmo vazia.`, 6000);
-  atualizarInicio();
+  // a sala já está gravada: abre para os amigos e entra nela
+  await entrarMinhaSala(r);
 }
 
 async function entrarMinhaSala(s) {
@@ -400,7 +422,8 @@ function entrarComCodigo(txt) {
   const c = lerCodigo(txt);
   if (!c) { $('#aviso-inicio').textContent = 'Código inválido. Ele tem este formato: palavras-separadas-por-traço-ABC123'; $('#codigo').focus(); return; }
   salvarEntrada(c.texto);
-  abrirSala({ codigo: c.codigo, nome: '', permanente: false, anfitriao: false, url: c.url, texto: c.texto });
+  renderEntradas();
+  abrirSala({ codigo: c.codigo, nome: '', permanente: false, anfitriao: false, url: c.url, texto: c.texto, fixo: c.fixo });
 }
 
 function abrirSala(s) {
@@ -426,7 +449,7 @@ function renderCabecalhoSala() {
   $('#sala-modo').textContent = !sala.anfitriao ? '' : !h ? '· só neste PC (abra para os amigos na tela inicial)'
     : h.modo === 'lan' ? '· sua sala, rede local' : '· sua sala, pela internet';
   $('#btn-sair').lastElementChild.textContent = sala.anfitriao && !sala.permanente ? 'Encerrar sala' : 'Sair';
-  document.title = (sala.nome ? sala.nome + ' — ' : '') + 'Go Nate';
+  document.title = ($('#pedidos').hidden ? '' : '● ') + (sala.nome ? sala.nome + ' — ' : '') + 'Go Nate';
 }
 
 async function sairDaSala() {
@@ -450,32 +473,137 @@ function voltarInicio(aviso) {
 // ---------------- sinalização ----------------
 
 function conectar() {
+  if (sala.fixo && !jaConectou) toast('Procurando a sala…', 15000);
   const este = new WebSocket(sala.url);
   ws = este;
-  este.onopen = () => este.send(JSON.stringify({ t: 'ola', perfil }));
-  este.onmessage = (e) => { if (este === ws) tratar(JSON.parse(e.data)); };
+  // Quem hospeda manda um desafio e este PC responde assinado (acesso.go). Versões
+  // antigas não mandam: nos códigos antigos, segue sem ele depois de um tempo.
+  let apresentado = false;
+  const apresentar = (prova) => {
+    if (apresentado || este.readyState !== 1) return;
+    apresentado = true;
+    este.send(JSON.stringify({ t: 'ola', perfil, ...prova }));
+  };
+  este.onopen = () => { if (!sala.fixo) setTimeout(() => apresentar({}), 3000); };
+  este.onmessage = async (e) => {
+    if (este !== ws) return;
+    const m = JSON.parse(e.data);
+    if (m.t !== 'desafio') return tratar(m);
+    if (sala.anfitriao) return apresentar({});
+    const r = await api('provar', { anfitriao: sala.fixo || m.anfitriao, sala: sala.codigo, desafio: m.desafio }).catch(() => ({}));
+    apresentar({ pub: r.pub, ass: r.ass });
+  };
   este.onclose = (e) => {
     if (este !== ws) return;   // conexão antiga, já substituída
     for (const id of [...pares.keys()]) fecharPar(id);
     meuId = null;
     renderPessoas();
     if (saindo) return;
+    if (e.code === 4404 && !jaConectou) return voltarInicio(e.reason[0].toUpperCase() + e.reason.slice(1) + '.');
     if (e.code === 1001) return voltarInicio('A sala foi fechada.');
     if (e.code === 1008 && e.reason && e.reason !== 'recusado') return voltarInicio('Você saiu desta sala: ' + e.reason + '.');
     tentativas++;
     if (!jaConectou && tentativas >= 6)
-      return voltarInicio('Não encontrei a sala. Confira o código (o endereço muda cada vez que quem hospeda abre o programa).');
+      return voltarInicio(sala.fixo ? 'Não consegui entrar na sala agora. Tente de novo daqui a pouco.'
+        : 'Não encontrei a sala. Confira o código (o endereço muda cada vez que quem hospeda abre o programa).');
     if (jaConectou && tentativas >= 30) return voltarInicio('A conexão com a sala caiu.');
     if (jaConectou) toast('Conexão com a sala caiu, reconectando…');
     setTimeout(conectar, 2000);
   };
 }
 
+function mostrarEspera(txt) {
+  $('#espera-aprovacao').textContent = txt;
+  $('#espera-aprovacao').hidden = !txt;
+  if (txt || sala?.anfitriao === false) for (const b of ['#btn-compartilhar', '#btn-musica']) $(b).disabled = !!txt || (b === '#btn-compartilhar' && !podeCompartilhar());
+}
+
+// ---------------- quem pode entrar (só para quem hospeda) ----------------
+
+async function mudarAcesso(acao, dados) {
+  const r = await api('acesso', { acao, ...dados }).catch(() => ({ erro: 'o programa não respondeu' }));
+  if (r.erro) toast('Não deu certo: ' + r.erro + '.');
+  else renderPedidos(r.pedidos);
+  return r;
+}
+function confirmarAcesso(acao, nome, nomeSala) {
+  return confirm(acao === 'bloquear'
+    ? `Bloquear ${nome} em “${nomeSala}”? A pessoa sai agora e não consegue mais pedir para entrar.`
+    : `Remover ${nome} de “${nomeSala}”? A pessoa sai agora e precisa da sua aprovação para voltar.`);
+}
+let pedidosVistos = '';
+function renderPedidos(lista) {
+  const chave = JSON.stringify(lista.map((p) => [p.sala, p.chave, p.nome]));
+  if (chave === pedidosVistos) return;   // não recria os botões embaixo do mouse
+  pedidosVistos = chave;
+  const box = $('#pedidos');
+  box.replaceChildren();
+  box.hidden = !lista.length;
+  for (const p of lista) {
+    const c = el('div', 'pedido');
+    const quem = el('div', 'quem'), txt = el('div');
+    txt.append(el('b', '', `${p.nome} quer entrar`), el('p', '', `Sala “${p.nomeSala}”. Aceite só se souber quem é: qualquer um pode usar esse nome.`));
+    quem.append(avatar(p, 40), txt);
+    const bs = el('div', 'linha-botoes');
+    for (const [acao, rot, cls] of [['aceitar', 'Aceitar', 'primario'], ['recusar', 'Recusar', 'fantasma'], ['bloquear', 'Bloquear', 'fantasma perigo']]) {
+      const b = el('button', cls, rot); b.type = 'button'; b.dataset.acao = acao;
+      b.onclick = () => mudarAcesso(acao, { sala: p.sala, chave: p.chave });
+      bs.appendChild(b);
+    }
+    c.append(quem, bs);
+    box.appendChild(c);
+  }
+  if (lista.length) { const t = document.title.replace(/^● /, ''); document.title = '● ' + t; }
+  else document.title = document.title.replace(/^● /, '');
+}
+async function verPedidos() {
+  const r = await api('acesso').catch(() => null);
+  if (r && r.pedidos) renderPedidos(r.pedidos);
+}
+async function abrirAcesso(s) {
+  $('#acesso-sala').textContent = s.nome;
+  const desenhar = (r) => {
+    const ul = $('#lista-acesso');
+    ul.replaceChildren();
+    const lista = (r.pessoas || []).filter((p) => p.sala === s.codigo);
+    $('#sem-acesso').hidden = lista.length > 0;
+    for (const p of lista) {
+      const li = el('li'), info = el('div', 'sala-info');
+      info.append(el('b', '', p.nome), el('span', '', p.estado === 'bloqueado' ? 'bloqueado' : 'pode entrar'));
+      li.appendChild(info);
+      const acoes = p.estado === 'bloqueado' ? [['desbloquear', 'Desbloquear', 'fantasma']] : [['remover', 'Remover', 'fantasma'], ['bloquear', 'Bloquear', 'fantasma perigo']];
+      for (const [acao, rot, cls] of acoes) {
+        const b = el('button', cls, rot); b.type = 'button'; b.dataset.acao = acao;
+        b.onclick = async () => {
+          if (acao !== 'desbloquear' && !confirmarAcesso(acao, p.nome, s.nome)) return;
+          const n = await mudarAcesso(acao, { sala: s.codigo, chave: p.chave });
+          if (!n.erro) desenhar(n);
+        };
+        li.appendChild(b);
+      }
+      ul.appendChild(li);
+    }
+  };
+  desenhar(await api('acesso').catch(() => ({})));
+  if (!$('#dlg-acesso').open) $('#dlg-acesso').showModal();
+}
+
 function tratar(m) {
   switch (m.t) {
+    case 'esperando':
+      tentativas = 0; toastEl.hidden = true;
+      $('#sala-nome').textContent = m.nome || 'Sala';
+      mostrarEspera('Pedido enviado. Esperando quem hospeda aceitar a sua entrada…');
+      break;
     case 'bemvindo':
-      meuId = m.id; jaConectou = true; tentativas = 0;
-      if (m.sala) { sala.nome = m.sala.nome; sala.permanente = m.sala.permanente; sessionStorage.setItem('gt-sala', JSON.stringify(sala)); renderCabecalhoSala(); }
+      mostrarEspera('');
+      meuId = m.id; jaConectou = true; tentativas = 0; toastEl.hidden = true;
+      if (m.sala) { sala.nome = m.sala.nome; sala.permanente = m.sala.permanente;
+        if (!sala.anfitriao && m.sala.codigoFixo) {
+          const c = lerCodigo(m.sala.codigoFixo);
+          if (c && c.fixo) { sala.fixo = c.fixo; sala.texto = c.texto; sala.url = c.url; trocarEntradaPorFixa(c.texto, c.codigo); }
+        }
+        sessionStorage.setItem('gt-sala', JSON.stringify(sala)); renderCabecalhoSala(); }
       for (const p of m.pares) criarPar(p.id, p.perfil, p.estado);
       $('#chat-lista').replaceChildren();
       for (const c of m.chat || []) mostrarChat(c, false);
@@ -524,7 +652,7 @@ function tratar(m) {
       break;
     case 'erro':
       saindo = true;
-      voltarInicio(m.msg);
+      voltarInicio(m.msg[0].toUpperCase() + m.msg.slice(1) + (/[.)]$/.test(m.msg) ? '' : '.'));
       break;
   }
 }
@@ -1271,6 +1399,14 @@ function renderPessoas() {
     const n = Array.isArray(p.estado?.telas) ? p.estado.telas.length : 0;
     const txt = n && cs === 'connected' ? `● ao vivo${n > 1 ? ' ×' + n : ''}` : cs === 'new' ? '' : nomes[cs] || cs;
     const li = linha(p.perfil, txt, cs === 'connected' ? 'ok' : cs === 'failed' ? 'ruim' : '');
+    if (sala?.anfitriao) {
+      for (const [acao, ic, rot] of [['remover', 'user-minus', 'Remover'], ['bloquear', 'ban', 'Bloquear']]) {
+        const b = botao(ic, `${rot} ${p.perfil.nome}`, 'fantasma icone-so perigo b-acesso');
+        b.dataset.acao = acao;
+        b.onclick = () => { if (confirmarAcesso(acao, p.perfil.nome, sala.nome)) mudarAcesso(acao, { sala: sala.codigo, id: p.id }); };
+        li.appendChild(b);
+      }
+    }
     if (cs === 'failed') li.title = 'A conexão direta falhou (NAT/firewall). Um servidor TURN resolve — veja o README.';
     if (p.tiles.size) {
       const oculto = ocultos.pessoas.has(p.perfil.uid);
@@ -1294,7 +1430,10 @@ async function abrirConfig() {
   if (!dlg.open) dlg.showModal();
 }
 
+$('#cfg-tema').onchange = (e) => mudarTema(e.target.value);   // natal.js
+
 async function carregarConfig() {
+  $('#cfg-tema').value = temaAtual();
   const r = await api('config').catch(() => ({}));
   if (!r.metodos) { $('#cfg-captura-dica').textContent = 'Não consegui ler as configurações.'; return; }
   cfgAtual = r;

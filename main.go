@@ -2,8 +2,8 @@
 //
 // O programa abre uma janela própria (WebView2 no Windows, Qt WebEngine no
 // Linux) com a interface embutida, servida só para este PC em 127.0.0.1.
-// Quem cria a sala roda também o servidor de sinalização e o expõe por um
-// túnel rápido da Cloudflare (grátis, sem conta, sem domínio). O vídeo vai
+// Quem cria a sala roda também o servidor de sinalização e o liga aos amigos
+// por servidores MQTT públicos (mqtt.go; túnel da Cloudflare de reserva). O vídeo vai
 // direto de um PC para o outro via WebRTC (P2P).
 package main
 
@@ -51,11 +51,24 @@ type app struct {
 	portaLAN   int
 	iceJSON    []byte
 	atual      *atualizador
+	enc        *encontro // nil = sem código permanente (chave ilegível)
+	rede       *redeMQTT
+	anf        *anfitriao // nil = só pelo túnel
+
+	expMu sync.Mutex // um abrir/fechar de cada vez (senão sobem dois túneis)
 
 	mu       sync.Mutex
-	modo     string // "", "internet", "lan" (como os amigos chegam até este PC)
-	endereco string // parte do código antes da sala: "palavras-do-tunel" ou "192.168.1.8:8790"
+	via      string    // no modo internet: "mqtt" ou "tunel" (reserva da Cloudflare)
+	semRede  time.Time // desde quando nenhum servidor MQTT responde
+	modo     string    // "", "internet", "lan" (como os amigos chegam até este PC)
+	endereco string    // parte do código antes da sala: "palavras-do-tunel" ou "192.168.1.8:8790"
 	lan      *http.Server
+	cancelar context.CancelFunc // interrompe uma abertura em andamento
+	anunciou bool               // o ponto de encontro tem o endereço atual
+	anuncio  time.Time          // última tentativa de anunciar
+	reabrir  string             // modo que não abriu ao iniciar: continua tentando
+	falhas   int                // tentativas seguidas sem conseguir abrir o túnel
+	proxima  time.Time          // não tenta de novo antes disso
 }
 
 func ipsLocais() []string {
@@ -82,21 +95,43 @@ func (a *app) estadoHospedagem() map[string]any {
 	if a.modo == "" {
 		return nil
 	}
-	return map[string]any{"modo": a.modo, "endereco": a.endereco}
+	h := map[string]any{"modo": a.modo, "endereco": a.endereco}
+	if a.enc != nil && a.modo == "internet" && (a.via == "mqtt" || a.anunciou) {
+		h["fixo"] = prefixoCodigo + a.enc.id
+	}
+	return h
 }
 
 // expor deixa as salas deste PC acessíveis aos amigos: pela internet (túnel
 // rápido da Cloudflare) ou pela rede local (porta fixa). Vale para todas as salas.
 func (a *app) expor(ctx context.Context, modo string, podeBaixar bool) (map[string]any, int, error) {
+	a.expMu.Lock()
+	defer a.expMu.Unlock()
+	return a.exporTravado(ctx, modo, podeBaixar)
+}
+
+// exporTravado: chame com a.expMu travado.
+func (a *app) exporTravado(ctx context.Context, modo string, podeBaixar bool) (map[string]any, int, error) {
 	if h := a.estadoHospedagem(); h != nil {
 		if h["modo"] == modo {
 			return h, 200, nil
 		}
-		a.pararHospedagem()
+		a.fecharTravado()
 	}
-	var endereco string
+	ctx, cancelar := context.WithCancel(ctx)
+	defer cancelar()
+	a.mu.Lock()
+	a.cancelar = cancelar
+	a.mu.Unlock()
+	var endereco, via string
 	switch modo {
 	case "internet":
+		if a.abrirMQTT(ctx) {
+			endereco, via = prefixoCodigo+a.enc.id, "mqtt"
+			break
+		}
+		log.Printf("nenhum servidor MQTT respondeu; usando o túnel da Cloudflare")
+		via = "tunel"
 		if acharCloudflared() == "" && !podeBaixar {
 			return map[string]any{"precisaBaixar": true}, 409, nil
 		}
@@ -124,26 +159,157 @@ func (a *app) expor(ctx context.Context, modo string, podeBaixar bool) (map[stri
 		return nil, 400, fmt.Errorf("modo inválido")
 	}
 	a.mu.Lock()
-	a.modo, a.endereco = modo, endereco
+	a.modo, a.endereco, a.via = modo, endereco, via
+	a.reabrir, a.falhas, a.proxima = "", 0, time.Time{}
 	a.mu.Unlock()
-	log.Printf("hospedando (%s): %s", modo, endereco)
+	log.Printf("hospedando (%s %s): %s", modo, via, endereco)
+	if via == "tunel" {
+		a.anunciar(ctx, endereco)
+	}
 	return a.estadoHospedagem(), 200, nil
 }
 
+// abrirMQTT começa a atender pelos servidores públicos; false = nenhum respondeu.
+func (a *app) abrirMQTT(ctx context.Context) bool {
+	if a.anf == nil {
+		return false
+	}
+	a.rede.conectar()
+	a.anf.iniciar() // continua valendo com o túnel aberto, se a rede voltar
+	return esperarAlgum(ctx, a.rede, 10*time.Second)
+}
+
+// anunciar conta ao ponto de encontro onde as salas estão agora ("" = fecharam).
+func (a *app) anunciar(ctx context.Context, endereco string) {
+	if a.enc == nil {
+		return
+	}
+	err := a.enc.anunciar(ctx, endereco)
+	if err != nil {
+		log.Printf("código permanente: não consegui anunciar o endereço (%v)", err)
+	}
+	a.mu.Lock()
+	a.anunciou, a.anuncio = err == nil && endereco != "", time.Now()
+	a.mu.Unlock()
+}
+
+// adiar espaça as tentativas (30 s, 1, 2, 4… até 15 min): a Cloudflare limita
+// quantos túneis um mesmo endereço abre em pouco tempo.
+func (a *app) adiar() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	espera := min(30*time.Second<<min(a.falhas, 5), 15*time.Minute)
+	a.falhas++
+	a.proxima = time.Now().Add(espera)
+}
+
+// manterHospedagem reabre o túnel se ele cair e renova o anúncio.
+func (a *app) manterHospedagem() {
+	for {
+		a.manterUmaVez()
+		time.Sleep(15 * time.Second)
+	}
+}
+
+func (a *app) manterUmaVez() {
+	a.expMu.Lock()
+	defer a.expMu.Unlock()
+	ctx, cancelar := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancelar()
+	a.mu.Lock()
+	modo, endereco, anunciou, ultimo := a.modo, a.endereco, a.anunciou, a.anuncio
+	reabrir, cedo := a.reabrir, time.Now().Before(a.proxima)
+	if modo == "internet" && a.via == "mqtt" {
+		if algumPronto(a.rede) {
+			a.semRede = time.Time{}
+		} else if a.semRede.IsZero() {
+			a.semRede = time.Now()
+		}
+		if a.semRede.IsZero() || time.Since(a.semRede) < time.Minute || acharCloudflared() == "" {
+			a.mu.Unlock()
+			return
+		}
+	}
+	a.cancelar = cancelar
+	a.mu.Unlock()
+	if modo == "" {
+		if reabrir != "" && !cedo {
+			if _, _, err := a.exporTravado(ctx, reabrir, false); err != nil {
+				log.Printf("reabrindo as salas permanentes: %v (tento de novo)", err)
+				a.adiar()
+			}
+		}
+		return
+	}
+	if modo == "internet" && !a.tunel.ativo() {
+		if cedo {
+			return
+		}
+		log.Printf("sem caminho para os amigos; abrindo o túnel da Cloudflare")
+		sub, err := a.tunel.iniciar(ctx, "http://"+a.enderecoSn)
+		if err != nil {
+			log.Printf("túnel: %v (tento de novo)", err)
+			a.adiar()
+			return
+		}
+		a.mu.Lock()
+		a.endereco, a.via, a.falhas, a.proxima = sub, "tunel", 0, time.Time{}
+		a.mu.Unlock()
+		a.anunciar(ctx, sub)
+		return
+	}
+	if desde := time.Since(ultimo); modo == "internet" && desde > intervaloAnuncio || (!anunciou && desde > time.Minute) {
+		a.anunciar(ctx, endereco)
+	}
+}
+
 func (a *app) pararHospedagem() {
+	a.mu.Lock()
+	a.reabrir = ""
+	if a.cancelar != nil {
+		a.cancelar() // não espera um túnel que ainda está abrindo
+	}
+	a.mu.Unlock()
+	a.expMu.Lock()
+	defer a.expMu.Unlock()
+	a.fecharTravado()
+}
+
+// fecharTravado: chame com a.expMu travado.
+func (a *app) fecharTravado() {
 	a.tunel.parar()
 	a.mu.Lock()
-	lan := a.lan
+	lan, noTunel := a.lan, a.via == "tunel"
+	a.via, a.semRede = "", time.Time{}
 	a.lan, a.modo, a.endereco = nil, "", ""
 	a.mu.Unlock()
+	if noTunel {
+		ctx, cancelar := context.WithTimeout(context.Background(), 3*time.Second)
+		a.anunciar(ctx, "")
+		cancelar()
+	}
 	if lan != nil {
 		lan.Close()
 	}
 	a.sinal.derrubarExternos()
+	if a.anf != nil {
+		a.anf.parar()
+	}
 }
 
 func lerJSON(r *http.Request, v any) {
 	json.NewDecoder(io.LimitReader(r.Body, 16*1024)).Decode(v)
+}
+
+func lembrarAbertura(modo string) {
+	c := carregarConfig()
+	if c.AbrirSalas == modo {
+		return
+	}
+	c.AbrirSalas = modo
+	if err := salvarConfig(c); err != nil {
+		log.Printf("não consegui salvar a configuração: %v", err)
+	}
 }
 
 // api: só aceita pedidos da própria janela (token + Host 127.0.0.1),
@@ -157,7 +323,7 @@ func (a *app) api(w http.ResponseWriter, r *http.Request, hostUI string) {
 		a.apiAudio(w, r)
 		return
 	}
-	somenteLeitura := r.URL.Path == "/api/estado" || r.URL.Path == "/api/atualizacao" || r.URL.Path == "/api/config"
+	somenteLeitura := r.URL.Path == "/api/estado" || r.URL.Path == "/api/atualizacao" || r.URL.Path == "/api/config" || r.URL.Path == "/api/acesso"
 	if !somenteLeitura && r.Method != "POST" {
 		http.Error(w, "use POST", 405)
 		return
@@ -166,7 +332,7 @@ func (a *app) api(w http.ResponseWriter, r *http.Request, hostUI string) {
 	case "/api/estado":
 		responderJSON(w, 200, map[string]any{"versao": Versao, "sistema": runtime.GOOS,
 			"hospedagem": a.estadoHospedagem(), "salas": a.sinal.listar(),
-			"local": "ws://" + a.enderecoSn + "/ws",
+			"local":          "ws://" + a.enderecoSn + "/ws",
 			"temCloudflared": acharCloudflared() != "", "pessoas": a.sinal.quantos(),
 			"atualizacao": a.atual.resumo()})
 	case "/api/atualizacao":
@@ -222,8 +388,16 @@ func (a *app) api(w http.ResponseWriter, r *http.Request, hostUI string) {
 			responderJSON(w, st, map[string]any{"erro": err.Error()})
 			return
 		}
+		if st == 200 {
+			lembrarAbertura(pedido.Modo)
+		}
 		responderJSON(w, st, res)
+	case "/api/acesso":
+		a.apiAcesso(w, r)
+	case "/api/provar":
+		a.apiProvar(w, r)
 	case "/api/parar":
+		lembrarAbertura("")
 		a.pararHospedagem()
 		responderJSON(w, 200, map[string]any{"ok": true})
 	case "/api/sala":
@@ -299,8 +473,16 @@ func main() {
 
 	tk := make([]byte, 16)
 	rand.Read(tk)
+	var err error
 	a := &app{token: hex.EncodeToString(tk), sinal: novaSinalizacao(*arqSalas), portaLAN: *portaLAN, iceJSON: iceJSON,
-		atual: novoAtualizador(exe)}
+		atual: novoAtualizador(exe), rede: novaRedeMQTT()}
+	if a.enc, err = novoEncontro(filepath.Join(pastaConfig(), "chave-salas.json"), servidorEncontro()); err != nil {
+		log.Printf("código permanente desligado: %v", err)
+		a.enc = nil
+	} else {
+		a.sinal.fixo, a.sinal.dono = prefixoCodigo+a.enc.id, a.enc.id
+		a.anf = novoAnfitriao(a.rede, a.enc, "")
+	}
 	if *servidor || os.Getenv("GN_SEM_ATUALIZACAO") == "1" {
 		a.atual.mudar("desligada", "")
 	} else {
@@ -317,7 +499,14 @@ func main() {
 		log.Fatal(err)
 	}
 	a.enderecoSn = lnSn.Addr().String()
+	if a.anf != nil {
+		a.anf.sinal = a.enderecoSn
+	}
 	go (&http.Server{Handler: a.sinal.handler(false), ReadHeaderTimeout: 10 * time.Second}).Serve(lnSn)
+	if modo := carregarConfig().AbrirSalas; modo != "" && !*servidor && a.sinal.temPermanente() {
+		a.reabrir = modo // as salas permanentes voltam a ficar acessíveis sem clicar em nada
+	}
+	go a.manterHospedagem()
 
 	// interface (só 127.0.0.1). Tenta sempre a mesma porta: o perfil e as
 	// escolhas guardadas pela página (localStorage) são por endereço, então
@@ -337,6 +526,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { a.api(w, r, hostUI) })
 	mux.HandleFunc("/pcm", func(w http.ResponseWriter, r *http.Request) { a.pcm(w, r, hostUI) })
+	mux.HandleFunc("/sala-remota", func(w http.ResponseWriter, r *http.Request) { a.salaRemota(w, r, hostUI) })
 	mux.HandleFunc("/config.json", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
@@ -404,6 +594,9 @@ func rodarServidor(a *app, comTunel bool) {
 	salas := a.sinal.listar()
 	if len(salas) == 0 {
 		log.Printf("nenhuma sala fixa ainda: crie pelo programa (Salas fixas → Nova)")
+	}
+	if h := a.estadoHospedagem(); h["fixo"] != nil {
+		enderecos = append(enderecos, h["fixo"].(string))
 	}
 	for _, sl := range salas {
 		for _, e := range enderecos {

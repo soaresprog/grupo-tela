@@ -41,8 +41,7 @@ só troca as mensagens de conexão e o chat.
 
 1. Abra o Go Nate. Na tela inicial, preencha **Seu perfil** (nome, cor e, se quiser, foto).
 2. **Para hospedar**: clique em **Sala rápida** (ou crie uma **Sala fixa** e clique em **Entrar**).
-   Na primeira vez o programa pergunta se pode baixar o `cloudflared` (programa oficial e grátis
-   da Cloudflare, ~40 MB) para abrir as salas pela internet. Copie o código no topo da sala e mande no grupo.
+   Copie o código no topo da sala e mande no grupo.
 3. **Para entrar**: cole o código em **Entrar na sala de um amigo**.
 4. Na sala: **Compartilhar tela** (pode repetir para mandar mais de uma), **Tocar música**, chat no
    botão de balão. Passe o mouse numa tela para ver som, volume, destacar ⤢ e tela cheia (clique duplo também).
@@ -58,12 +57,35 @@ No topo da tela inicial aparece se as salas deste PC estão abertas para os amig
 - A parte `SALA` é a da sala. Numa **sala fixa** ela nunca muda (pode escolher, ex.: `POE2`).
 - A parte do endereço depende de como você abriu as salas:
   - **Rede local**: fixa (IP do PC + porta 8790). O código inteiro não muda.
-  - **Internet (túnel rápido da Cloudflare)**: o endereço é sorteado cada vez que o programa
-    abre o túnel. **Limite**: na internet só a parte da sala é fixa; o começo do código muda e
-    você precisa mandar o código novo. Endereço 100% fixo pela internet exige uma destas
-    opções, todas dependendo de você: abrir a porta 8790 no roteador (se a operadora não usar
-    CGNAT) com IP fixo ou DNS dinâmico, ou um túnel nomeado da Cloudflare (exige conta e domínio).
-    Nada disso foi feito.
+  - **Internet**: `gn-<identidade do PC>-<SALA>`. **Não muda nunca**, nem reabrindo o programa. A identidade fica em
+    `~/.config/go-nate/chave-salas.json` (perdeu o arquivo, mudam os códigos). Quem hospeda precisa estar com o Go Nate
+    aberto; ao abrir, as salas permanentes voltam a ficar acessíveis sozinhas (a menos que você tenha clicado em **Parar**).
+    Todos precisam da versão 3.3 ou mais nova.
+
+### Tema de Natal
+
+Ligado por padrão; volta ao clássico em **Configurações → Aparência**. Fica em `web/natal.css`, `web/natal.js` e
+`web/natal/`. A neve só cai na tela inicial e com a janela em foco, para não pesar durante o jogo. A árvore é do
+Tabler Icons (MIT), pelo catálogo VIU.
+
+### Quem pode entrar
+
+- **Sala permanente**: na primeira vez, quem hospeda vê "Fulano quer entrar" e escolhe **Aceitar**, **Recusar** ou
+  **Bloquear**. Depois de aceito, aquele PC entra direto. O nome não prova nada: confirme com a pessoa.
+- **Sala temporária**: basta o código, mas dá para remover e bloquear.
+- **Remover** e **Bloquear** ficam ao lado de cada pessoa, em **Na sala**, e no botão **Quem pode entrar** da lista de
+  salas (lá também se desbloqueia). Removido precisa pedir de novo; bloqueado nem consegue pedir.
+- Cada PC prova quem é assinando um desafio com a própria chave (`acesso.go`); copiar nome, foto ou identificador não
+  adianta. Quem apagar os dados do programa vira um PC novo: volta a precisar de aprovação na sala permanente.
+- As decisões ficam em `salas.json`. O modo `-servidor` não tem janela para aceitar: aceite antes pelo programa.
+
+### Como as pessoas se encontram (MQTT, sem conta)
+
+A sinalização e o chat passam por servidores MQTT públicos e grátis (HiveMQ, Mosquitto e EMQX, o primeiro que responder),
+cifrados de ponta a ponta e assinados por quem hospeda (`mqtt.go`). O vídeo e o som continuam indo direto de PC para PC.
+Os servidores públicos não têm garantia; se nenhum responder, o Go Nate usa de **reserva** o túnel da Cloudflare (aí sim
+precisa do `cloudflared`) e publica o endereço cifrado no `ntfy.sh` (`encontro.go`). Para usar outros servidores:
+`GN_MQTT="ssl://meu.servidor:8883"` (vale para quem hospeda e para quem entra; `nenhum` força a reserva).
 
 ### Salas fixas sempre disponíveis (modo servidor)
 
@@ -72,7 +94,7 @@ fica ligado, use o modo servidor, sem janela:
 
 ```bash
 go-nate -servidor            # rede local, porta 8790; mostra os códigos das salas fixas no log
-go-nate -servidor -tunel     # também pela internet (túnel rápido; o endereço muda a cada início)
+go-nate -servidor -tunel     # também pela internet (código gn-…, não muda)
 ```
 
 As salas fixas ficam em `~/.config/go-nate/salas.json` (Windows: `%AppData%\go-nate\salas.json`).

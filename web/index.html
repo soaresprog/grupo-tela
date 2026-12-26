@@ -6,12 +6,15 @@
 <title>Go Nate</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect x='3' y='3' width='10' height='10' rx='2' transform='rotate(45 8 8)' fill='%23ff6363'/></svg>">
 <link rel="stylesheet" href="estilo.css">
+<link rel="stylesheet" href="natal.css">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self' ws: wss:; media-src 'self' blob: mediastream:; img-src 'self' data: blob:; style-src 'self'; script-src 'self'; font-src 'self'">
+<script src="natal.js"></script>
 </head>
 <body>
 
 <!-- ============ TELA INICIAL ============ -->
 <section id="inicio">
+  <canvas id="neve" aria-hidden="true"></canvas>
   <header class="barra-topo">
     <div class="marca"><span class="losango"></span>Go Nate <span id="versao" class="mono fraco"></span></div>
     <div class="topo-direita">
@@ -20,6 +23,7 @@
     </div>
   </header>
 
+  <div class="luzes" aria-hidden="true"></div>
   <div class="inicio-grade">
     <!-- perfil -->
     <section class="cartao" id="cartao-perfil">
@@ -103,6 +107,7 @@
     </div>
   </header>
 
+  <p id="espera-aprovacao" class="espera-aprovacao" role="status" hidden></p>
   <main class="sala-corpo">
     <aside class="lateral">
       <h3 class="olho">Na sala</h3>
@@ -206,6 +211,13 @@
   <form method="dialog" id="form-config">
     <h2>Configurações</h2>
     <section class="secao-config">
+      <h3 class="olho">Aparência</h3>
+      <label class="campo">Tema
+        <select id="cfg-tema"><option value="natal">Natal</option><option value="classico">Clássico</option></select>
+      </label>
+      <p class="dica">No Natal, a neve cai só na tela inicial e para quando você está em outra janela.</p>
+    </section>
+    <section class="secao-config">
       <h3 class="olho">Captura de tela</h3>
       <label class="campo">Método de captura
         <select id="cfg-captura"></select>
@@ -233,6 +245,16 @@
 </dialog>
 
 <!-- ============ AVISO: VERSÃO NOVA ============ -->
+<aside id="pedidos" class="pedidos" role="alert" hidden></aside>
+<dialog id="dlg-acesso" class="dialogo">
+  <form method="dialog">
+    <h2>Quem pode entrar</h2>
+    <p class="dica">Quem foi aceito em <b id="acesso-sala"></b> entra direto com o código. Remover faz a pessoa pedir de novo; bloquear não deixa nem pedir.</p>
+    <ul id="lista-acesso" class="lista-salas"></ul>
+    <p id="sem-acesso" class="dica">Ninguém ainda. Quando alguém usar o código, você decide se aceita.</p>
+    <div class="linha-botoes fim"><button value="ok" class="primario">Fechar</button></div>
+  </form>
+</dialog>
 <aside id="aviso-atualizacao" class="aviso-atualizacao" role="status" hidden>
   <div class="aa-topo"><i data-i="download"></i><b id="aa-titulo">Versão nova do Go Nate</b></div>
   <p id="aa-notas" class="aa-notas"></p>
