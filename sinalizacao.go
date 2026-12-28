@@ -126,10 +126,11 @@ type sinalizacao struct {
 	mu      sync.Mutex
 	salas   map[string]*sala
 	proxID  int
-	pedidos map[*pedido]bool // esperando quem hospeda aceitar
-	dono    string           // identidade deste PC
-	arquivo string           // salas.json (salas fixas)
-	fixo    string           // "gn-<identidade>": começo do código das salas deste PC
+	pedidos map[*pedido]bool // esperando quem hospeda ou um adm aceitar
+	aoPedir func(nome, sala string)
+	dono    string // identidade deste PC
+	arquivo string // salas.json (salas fixas)
+	fixo    string // "gn-<identidade>": começo do código das salas deste PC
 }
 
 func pastaConfig() string {
@@ -298,6 +299,15 @@ func (s *sinalizacao) apagarSala(codigo string) error {
 	return err
 }
 
+// apagarTemporarias encerra as salas temporárias.
+func (s *sinalizacao) apagarTemporarias() {
+	for _, r := range s.listar() {
+		if !r.Permanente {
+			s.apagarSala(r.Codigo)
+		}
+	}
+}
+
 // derrubarExternos desconecta quem veio de fora (ao parar de hospedar).
 func (s *sinalizacao) derrubarExternos() {
 	s.mu.Lock()
@@ -375,6 +385,7 @@ type parInfo struct {
 	ID     int             `json:"id"`
 	Perfil perfil          `json:"perfil"`
 	Estado json.RawMessage `json:"estado,omitempty"`
+	Adm    bool            `json:"adm,omitempty"`
 }
 
 func (s *sinalizacao) entrar(codigo, chave string, p perfil, conn *websocket.Conn, externo bool) (*cliente, error) {
@@ -406,16 +417,19 @@ func (s *sinalizacao) entrar(codigo, chave string, p perfil, conn *websocket.Con
 	c := &cliente{id: s.proxID, chave: chave, perfil: p, envio: make(chan []byte, 512), conn: conn, externo: externo, sala: sl}
 	pares := []parInfo{}
 	for _, o := range sl.clientes {
-		pares = append(pares, parInfo{o.id, o.perfil, o.estado})
-		o.mandar(map[string]any{"t": "entrou", "id": c.id, "perfil": c.perfil})
+		pares = append(pares, parInfo{o.id, o.perfil, o.estado, sl.adm(o.chave)})
+		o.mandar(map[string]any{"t": "entrou", "id": c.id, "perfil": c.perfil, "adm": sl.adm(chave)})
 	}
 	sl.clientes[c.id] = c
 	sl.vaziaDesde = time.Time{}
-	info := map[string]any{"codigo": sl.Codigo, "nome": sl.Nome, "permanente": sl.Permanente}
+	info := map[string]any{"codigo": sl.Codigo, "nome": sl.Nome, "permanente": sl.Permanente, "adm": sl.adm(chave)}
 	if sl.Permanente && s.fixo != "" {
 		info["codigoFixo"] = s.fixo + "-" + sl.Codigo // quem entrou por um endereço temporário guarda este
 	}
 	c.mandar(map[string]any{"t": "bemvindo", "id": c.id, "pares": pares, "chat": sl.chat, "sala": info})
+	if sl.adm(chave) {
+		c.mandar(map[string]any{"t": "pedidos", "pedidos": s.pedidosDe(sl)})
+	}
 	log.Printf("sala %s: %q entrou (%d na sala)", sl.Codigo, p.Nome, len(sl.clientes))
 	return c, nil
 }
@@ -449,6 +463,8 @@ type msgCliente struct {
 	Perfil *perfil         `json:"perfil"`
 	Pub    []byte          `json:"pub"` // resposta do desafio (só no "ola")
 	Ass    []byte          `json:"ass"`
+	Acao   string          `json:"acao"` // decisão de um adm
+	Pedido int             `json:"pedido"`
 }
 
 func (s *sinalizacao) tratar(c *cliente, m msgCliente) {
@@ -459,6 +475,8 @@ func (s *sinalizacao) tratar(c *cliente, m msgCliente) {
 		return
 	}
 	switch m.T {
+	case "decidir":
+		s.decidirAdm(c, m.Acao, m.Pedido)
 	case "sinal":
 		if o := sl.clientes[m.Para]; o != nil {
 			o.mandar(map[string]any{"t": "sinal", "de": c.id, "dados": m.Dados})
@@ -685,7 +703,7 @@ func (s *sinalizacao) esperarDecisao(ctx context.Context, conn *websocket.Conn, 
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-limite:
-			return errors.New("quem hospeda não respondeu ao seu pedido; tente de novo mais tarde")
+			return errors.New("ninguém respondeu ao seu pedido; tente de novo mais tarde")
 		case <-ping.C:
 			pctx, pc := context.WithTimeout(ctx, 15*time.Second)
 			err := conn.Ping(pctx)

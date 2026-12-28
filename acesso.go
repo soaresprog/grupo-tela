@@ -3,7 +3,7 @@
 // Cada PC prova quem é assinando um desafio com a própria chave (a mesma de
 // encontro.go): copiar o nome, a foto ou o identificador de alguém não basta.
 // Numa sala permanente, um PC novo espera quem hospeda aceitar; depois entra
-// direto. Bloquear vale para qualquer sala. As temporárias pedem só o código.
+// direto. Os adms da sala também aceitam e recusam. Bloquear vale para qualquer sala. As temporárias pedem só o código.
 package main
 
 import (
@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"sort"
@@ -28,11 +29,14 @@ const (
 type acesso struct {
 	Nome   string `json:"nome"`
 	Estado string `json:"estado"`
-	Em     int64  `json:"em"` // unix ms
+	Em     int64  `json:"em"`            // unix ms
+	Adm    bool   `json:"adm,omitempty"` // também aceita e recusa pedidos
+	Por    string `json:"por,omitempty"` // adm que aceitou (vazio = quem hospeda)
 }
 
 // pedido é alguém esperando quem hospeda decidir.
 type pedido struct {
+	id     int
 	sala   *sala
 	chave  string
 	perfil perfil
@@ -96,8 +100,13 @@ func (s *sinalizacao) pedirEntrada(codigo, chave string, p perfil) (*pedido, err
 	if len(s.pedidos) >= maxPedidos {
 		return nil, errors.New("há gente demais esperando para entrar; tente daqui a pouco")
 	}
-	n := &pedido{sala: sl, chave: chave, perfil: p, quando: time.Now(), fim: make(chan error, 1)}
+	s.proxID++
+	n := &pedido{id: s.proxID, sala: sl, chave: chave, perfil: p, quando: time.Now(), fim: make(chan error, 1)}
 	s.pedidos[n] = true
+	s.avisarAdms(sl)
+	if s.aoPedir != nil {
+		s.aoPedir(p.Nome, sl.Nome)
+	}
 	return n, nil
 }
 
@@ -106,13 +115,17 @@ func (s *sinalizacao) resolverPedido(p *pedido, err error) {
 	if s.pedidos[p] {
 		delete(s.pedidos, p)
 		p.fim <- err
+		s.avisarAdms(p.sala)
 	}
 }
 
 func (s *sinalizacao) desistir(p *pedido) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.pedidos, p)
+	if s.pedidos[p] {
+		delete(s.pedidos, p)
+		s.avisarAdms(p.sala)
+	}
 }
 
 // mudarAcesso aplica a decisão de quem hospeda. Quem está na sala é indicado
@@ -120,6 +133,61 @@ func (s *sinalizacao) desistir(p *pedido) {
 func (s *sinalizacao) mudarAcesso(acao, codigo, chave string, id int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.mudarTravado(acao, codigo, chave, id, "")
+}
+
+// decidirAdm: um adm da sala aceita ou recusa um pedido. Só isso: remover,
+// bloquear e escolher adms continua com quem hospeda. Chame com s.mu travado.
+func (s *sinalizacao) decidirAdm(c *cliente, acao string, id int) {
+	if !c.sala.adm(c.chave) || acao != "aceitar" && acao != "recusar" {
+		return
+	}
+	for p := range s.pedidos {
+		if p.id == id && p.sala == c.sala {
+			if err := s.mudarTravado(acao, c.sala.Codigo, p.chave, 0, c.perfil.Nome); err != nil {
+				c.mandar(map[string]any{"t": "aviso", "msg": err.Error()})
+				return
+			}
+			log.Printf("sala %s: adm %q escolheu %s para %q", c.sala.Codigo, c.perfil.Nome, acao, p.perfil.Nome)
+			return
+		}
+	}
+	c.mandar(map[string]any{"t": "aviso", "msg": "esse pedido já foi resolvido"})
+}
+
+func (sl *sala) adm(chave string) bool {
+	a := sl.Acessos[chave]
+	return sl.Permanente && a.Adm && a.Estado == acessoLiberado
+}
+
+// avisarAdms manda a lista de pedidos da sala a cada adm que está nela.
+func (s *sinalizacao) avisarAdms(sl *sala) {
+	var lista []linhaAcesso
+	for _, c := range sl.clientes {
+		if !sl.adm(c.chave) {
+			continue
+		}
+		if lista == nil {
+			lista = s.pedidosDe(sl)
+		}
+		c.mandar(map[string]any{"t": "pedidos", "pedidos": lista})
+	}
+}
+
+// pedidosDe não inclui a identidade do PC de quem pede: só quem hospeda precisa dela.
+func (s *sinalizacao) pedidosDe(sl *sala) []linhaAcesso {
+	l := []linhaAcesso{}
+	for p := range s.pedidos {
+		if p.sala == sl {
+			l = append(l, linhaAcesso{ID: p.id, NomeSala: sl.Nome, Nome: p.perfil.Nome, Cor: p.perfil.Cor, Foto: p.perfil.Foto})
+		}
+	}
+	sort.Slice(l, func(i, j int) bool { return l[i].ID < l[j].ID })
+	return l
+}
+
+// mudarTravado: por = nome do adm que decidiu ("" = quem hospeda).
+func (s *sinalizacao) mudarTravado(acao, codigo, chave string, id int, por string) error {
 	sl := s.salas[codigo]
 	if sl == nil {
 		return errors.New("sala não encontrada")
@@ -152,14 +220,23 @@ func (s *sinalizacao) mudarAcesso(acao, codigo, chave string, id int) error {
 	var recusa error
 	switch acao {
 	case "aceitar":
-		sl.Acessos[chave] = acesso{nome, acessoLiberado, time.Now().UnixMilli()}
+		if antes.Estado != acessoLiberado { // quem já entra não perde o adm
+			sl.Acessos[chave] = acesso{Nome: nome, Estado: acessoLiberado, Em: time.Now().UnixMilli(), Por: por}
+		}
+	case "dar-adm", "tirar-adm":
+		if !sl.Permanente || antes.Estado != acessoLiberado {
+			return errors.New("só dá para dar adm a quem já foi aceito numa sala permanente")
+		}
+		n := antes
+		n.Nome, n.Adm = nome, acao == "dar-adm"
+		sl.Acessos[chave] = n
 	case "recusar":
-		recusa = errors.New("quem hospeda não aceitou a sua entrada")
+		recusa = errors.New("a sua entrada não foi aceita")
 	case "remover": // precisa pedir de novo
 		delete(sl.Acessos, chave)
 		recusa = errors.New("quem hospeda removeu você da sala")
 	case "bloquear":
-		sl.Acessos[chave] = acesso{nome, acessoBloqueado, time.Now().UnixMilli()}
+		sl.Acessos[chave] = acesso{Nome: nome, Estado: acessoBloqueado, Em: time.Now().UnixMilli()}
 		recusa = errors.New("quem hospeda bloqueou a sua entrada nesta sala")
 	case "desbloquear":
 		delete(sl.Acessos, chave)
@@ -174,7 +251,19 @@ func (s *sinalizacao) mudarAcesso(acao, codigo, chave string, id int) error {
 			return fmt.Errorf("não consegui salvar: %v", err)
 		}
 	}
-	if acao == "desbloquear" {
+	switch acao {
+	case "desbloquear":
+		return nil
+	case "dar-adm", "tirar-adm":
+		for _, c := range sl.clientes {
+			if c.chave != chave {
+				continue
+			}
+			for _, o := range sl.clientes {
+				o.mandar(map[string]any{"t": "adm", "id": c.id, "adm": acao == "dar-adm"})
+			}
+		}
+		s.avisarAdms(sl)
 		return nil
 	}
 	for p := range s.pedidos {
@@ -194,13 +283,16 @@ func (s *sinalizacao) mudarAcesso(acao, codigo, chave string, id int) error {
 }
 
 type linhaAcesso struct {
-	Sala     string `json:"sala"`
+	ID       int    `json:"id,omitempty"` // do pedido
+	Sala     string `json:"sala,omitempty"`
 	NomeSala string `json:"nomeSala"`
-	Chave    string `json:"chave"`
+	Chave    string `json:"chave,omitempty"`
 	Nome     string `json:"nome"`
 	Cor      string `json:"cor,omitempty"`
 	Foto     string `json:"foto,omitempty"`
 	Estado   string `json:"estado,omitempty"`
+	Adm      bool   `json:"adm,omitempty"`
+	Por      string `json:"por,omitempty"`
 	quando   int64
 }
 
@@ -209,11 +301,13 @@ func (s *sinalizacao) listarAcessos() (pedidos, pessoas []linhaAcesso) {
 	defer s.mu.Unlock()
 	pedidos, pessoas = []linhaAcesso{}, []linhaAcesso{}
 	for p := range s.pedidos {
-		pedidos = append(pedidos, linhaAcesso{p.sala.Codigo, p.sala.Nome, p.chave, p.perfil.Nome, p.perfil.Cor, p.perfil.Foto, "", p.quando.UnixMilli()})
+		pedidos = append(pedidos, linhaAcesso{ID: p.id, Sala: p.sala.Codigo, NomeSala: p.sala.Nome, Chave: p.chave,
+			Nome: p.perfil.Nome, Cor: p.perfil.Cor, Foto: p.perfil.Foto, quando: p.quando.UnixMilli()})
 	}
 	for _, sl := range s.salas {
 		for chave, a := range sl.Acessos {
-			pessoas = append(pessoas, linhaAcesso{sl.Codigo, sl.Nome, chave, a.Nome, "", "", a.Estado, a.Em})
+			pessoas = append(pessoas, linhaAcesso{Sala: sl.Codigo, NomeSala: sl.Nome, Chave: chave, Nome: a.Nome,
+				Estado: a.Estado, Adm: a.Adm, Por: a.Por, quando: a.Em})
 		}
 	}
 	for _, l := range [][]linhaAcesso{pedidos, pessoas} {

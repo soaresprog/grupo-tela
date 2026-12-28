@@ -231,6 +231,12 @@
       </div>
     </section>
     <section class="secao-config">
+      <h3 class="olho">Ao fechar a janela</h3>
+      <label class="opcao"><input type="checkbox" id="cfg-manter"> Manter as salas permanentes abertas</label>
+      <p class="dica">O Go Nate fica ligado sem janela, com um ícone perto do relógio, e os amigos continuam entrando. Com o PC desligado a sala não abre.</p>
+      <button type="button" id="btn-encerrar" class="fantasma perigo">Encerrar o Go Nate agora</button>
+    </section>
+    <section class="secao-config">
       <h3 class="olho">Atualizações</h3>
       <p id="cfg-versao" class="dica"></p>
       <div class="linha-botoes">
@@ -249,7 +255,7 @@
 <dialog id="dlg-acesso" class="dialogo">
   <form method="dialog">
     <h2>Quem pode entrar</h2>
-    <p class="dica">Quem foi aceito em <b id="acesso-sala"></b> entra direto com o código. Remover faz a pessoa pedir de novo; bloquear não deixa nem pedir.</p>
+    <p class="dica">Quem foi aceito em <b id="acesso-sala"></b> entra direto com o código. Um adm também aceita e recusa pedidos quando está na sala. Remover faz a pessoa pedir de novo; bloquear não deixa nem pedir.</p>
     <ul id="lista-acesso" class="lista-salas"></ul>
     <p id="sem-acesso" class="dica">Ninguém ainda. Quando alguém usar o código, você decide se aceita.</p>
     <div class="linha-botoes fim"><button value="ok" class="primario">Fechar</button></div>

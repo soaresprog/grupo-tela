@@ -44,9 +44,9 @@ var (
 	janelaAtual webview2.WebView
 )
 
-// abrirJanela abre a interface numa janela própria usando o WebView2
+// abrirJanelaDireta abre a interface numa janela própria usando o WebView2
 // (o motor do Edge que já vem no Windows 10/11). Bloqueia até fechar.
-func abrirJanela(url, captura string) error {
+func abrirJanelaDireta(url, captura string) error {
 	dados := filepath.Join(os.Getenv("LOCALAPPDATA"), "GoNate", "WebView2")
 	if os.Getenv("LOCALAPPDATA") == "" {
 		dados = filepath.Join(pastaDados(), "WebView2")
@@ -91,8 +91,11 @@ func abrirJanela(url, captura string) error {
 // fecharJanela fecha a janela (para reabrir o programa).
 func fecharJanela() {
 	janelaMu.Lock()
-	w := janelaAtual
+	w, filha := janelaAtual, janelaFilha
 	janelaMu.Unlock()
+	if filha != nil {
+		filha.Process.Kill()
+	}
 	if w != nil {
 		w.Dispatch(func() { w.Terminate() })
 	}

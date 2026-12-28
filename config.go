@@ -26,6 +26,8 @@ type configLocal struct {
 	// como as salas deste PC foram abertas para os amigos ("internet" ou "lan");
 	// com sala permanente, abrem de novo sozinhas ao iniciar. "Parar" limpa.
 	AbrirSalas string `json:"abrirSalas,omitempty"`
+	// fechar a janela encerra também as salas permanentes (segundo_plano.go)
+	FecharTudo bool `json:"fecharTudo,omitempty"`
 }
 
 var (
