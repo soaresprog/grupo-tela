@@ -196,6 +196,8 @@ select option { background: var(--obsidian); }
 .pessoas .b-ocultar-pessoa { padding: 4px; }
 .pessoas .b-ocultar-pessoa .ic { width: 14px; height: 14px; }
 .pessoas .b-ocultar-pessoa.ativo { color: #ffb0b0; }
+.pessoas [data-acao="tirar-adm"] { color: #f5d65b; }
+.pessoas [data-acao="tirar-adm"] .ic path { fill: currentColor; }
 .tile .barra .quem { display: flex; align-items: center; gap: 8px; font-weight: 500; min-width: 0; }
 .tile .barra .quem span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tile .barra .stats { font: 11px var(--mono); color: var(--ash); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

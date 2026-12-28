@@ -90,7 +90,7 @@ func TestAcessoAceitarRemoverBloquear(t *testing.T) {
 	b4.esperar("esperando")
 	esperarPedido(t, s3, 1)
 	exige(s3.mudarAcesso("recusar", "TURMA", chave, 0))
-	if m := motivo(b4); !strings.Contains(m, "não aceitou") {
+	if m := motivo(b4); !strings.Contains(m, "não foi aceita") {
 		t.Fatal(m)
 	}
 }
@@ -113,7 +113,7 @@ func TestAcessoDesistirEApagarSala(t *testing.T) {
 func TestAcessoNaoDaParaSePassarPorOutro(t *testing.T) {
 	s, srv, _ := montarAcesso(t)
 	beto := perfil{UID: "uid-do-beto", Nome: "Beto"}
-	s.salas["TURMA"].Acessos[chaveDe(beto.UID).id] = acesso{"Beto", acessoLiberado, 1}
+	s.salas["TURMA"].Acessos[chaveDe(beto.UID).id] = acesso{Nome: "Beto", Estado: acessoLiberado}
 	b := conectarTeste(t, srv, "TURMA", beto)
 	b.esperar("bemvindo")
 
@@ -169,5 +169,78 @@ func TestAcessoTemporariaSoCodigoMasBloqueia(t *testing.T) {
 	motivo(b)
 	if m := motivo(conectarTeste(t, srv, sl.Codigo, beto)); !strings.Contains(m, "bloqueou") {
 		t.Fatal(m)
+	}
+}
+
+func TestAdmAceitaERecusa(t *testing.T) {
+	s, srv, arq := montarAcesso(t)
+	sl := s.salas["TURMA"]
+	ana, bia := perfil{UID: "uid-da-ana-1", Nome: "Ana"}, perfil{UID: "uid-da-bia-1", Nome: "Bia"}
+	ka, kb := chaveDe(ana.UID).id, chaveDe(bia.UID).id
+	for k, n := range map[string]string{ka: "Ana", kb: "Bia"} {
+		sl.Acessos[k] = acesso{Nome: n, Estado: acessoLiberado}
+	}
+	a, b := conectarTeste(t, srv, "TURMA", ana), conectarTeste(t, srv, "TURMA", bia)
+	a.esperar("bemvindo")
+	b.esperar("bemvindo")
+	if err := s.mudarAcesso("dar-adm", "TURMA", ka, 0); err != nil {
+		t.Fatal(err)
+	}
+	if m := a.esperar("adm"); m["adm"] != true {
+		t.Fatal(m)
+	}
+	b.esperar("adm") // os outros também ficam sabendo
+
+	pedir := func(uid, nome string) (*clienteTeste, float64) {
+		c := conectarTeste(t, srv, "TURMA", perfil{UID: uid, Nome: nome})
+		c.esperar("esperando")
+		for {
+			if l := a.esperar("pedidos")["pedidos"].([]any); len(l) == 1 {
+				p := l[0].(map[string]any)
+				if p["nome"] != nome || p["chave"] != nil {
+					t.Fatalf("pedido errado, ou com a identidade de quem pede: %v", p)
+				}
+				return c, p["id"].(float64)
+			}
+		}
+	}
+	decidir := func(c *clienteTeste, acao string, id float64) {
+		c.mandar(map[string]any{"t": "decidir", "acao": acao, "pedido": id})
+		c.mandar(map[string]any{"t": "chat", "texto": "fim " + acao}) // garante que já foi tratado
+		for c.esperar("chat")["msg"].(map[string]any)["texto"] != "fim "+acao {
+		}
+	}
+
+	caio, id := pedir("uid-do-caio", "Caio")
+	decidir(b, "aceitar", id)  // quem não é adm não decide
+	decidir(a, "bloquear", id) // e o adm só aceita ou recusa
+	esperarPedido(t, s, 1)
+	decidir(a, "aceitar", id)
+	caio.esperar("bemvindo")
+	if x := sl.Acessos[chaveDe("uid-do-caio").id]; x.Estado != acessoLiberado || x.Por != "Ana" || x.Adm {
+		t.Fatalf("%+v", x)
+	}
+	davi, id := pedir("uid-do-davi", "Davi")
+	decidir(a, "recusar", id)
+	if m := motivo(davi); !strings.Contains(m, "não foi aceita") {
+		t.Fatal(m)
+	}
+
+	// continua adm depois de reiniciar; perde ao ser removida ou quando tiram
+	s2 := novaSinalizacao(arq)
+	if !s2.salas["TURMA"].adm(ka) || s2.salas["TURMA"].adm(kb) {
+		t.Fatal("o adm não foi gravado")
+	}
+	if err := s.mudarAcesso("tirar-adm", "TURMA", ka, 0); err != nil {
+		t.Fatal(err)
+	}
+	e := conectarTeste(t, srv, "TURMA", perfil{UID: "uid-da-eva-1", Nome: "Eva"})
+	e.esperar("esperando")
+	decidir(a, "aceitar", float64(esperarPedido(t, s, 1)[0].ID))
+	esperarPedido(t, s, 1)
+	s.mudarAcesso("dar-adm", "TURMA", ka, 0)
+	s.mudarAcesso("remover", "TURMA", ka, 0)
+	if sl.adm(ka) || s.mudarAcesso("dar-adm", "TURMA", ka, 0) == nil {
+		t.Fatal("quem foi removida não pode continuar adm")
 	}
 }

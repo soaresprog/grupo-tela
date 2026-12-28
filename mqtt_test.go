@@ -119,7 +119,7 @@ func TestMQTTEntrarConversarEFechar(t *testing.T) {
 	rede, a, s, id := montar(t)
 	rede.mexer = func(string, []byte) int { return 2 } // tudo chega repetido
 	s.criarSala("Turma", "TURMA", true)
-	s.salas["TURMA"].Acessos[chaveDe("uid-do-beto").id] = acesso{"Beto", acessoLiberado, 1}
+	s.salas["TURMA"].Acessos[chaveDe("uid-do-beto").id] = acesso{Nome: "Beto", Estado: acessoLiberado}
 	foto := "data:image/jpeg;base64," + strings.Repeat("QUJD", 12000) // 48 KB
 	ws := entrarNaSala(t, rede, id, "TURMA", foto)
 	m, err := lerWS(t, ws)

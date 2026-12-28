@@ -3,6 +3,7 @@
 // específico, então o próprio Go Nate faz isso no sistema:
 //   - Linux: PipeWire (pw-record + pw-link ligam só as saídas daquele app);
 //   - Windows: WASAPI "process loopback" (Windows 10 2004 ou mais novo).
+//
 // O som é entregue à página por um WebSocket local (só 127.0.0.1, com o token
 // da janela), em PCM s16le 48 kHz estéreo; a página transforma em uma faixa de
 // áudio WebRTC (AudioWorklet) e manda para a sala junto com a tela.

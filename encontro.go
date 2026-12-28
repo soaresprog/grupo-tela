@@ -40,7 +40,7 @@ const (
 var (
 	reIdentidade = regexp.MustCompile(`^[a-z2-7]{16}$`)
 	base32Min    = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
-	errFechada   = errors.New("a sala está fechada agora: quem hospeda precisa estar com o Go Nate aberto")
+	errFechada   = errors.New("a sala está fechada agora: o PC de quem hospeda precisa estar ligado, com o Go Nate aberto")
 )
 
 type encontro struct {

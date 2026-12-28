@@ -28,8 +28,8 @@ type pwObjeto struct {
 	ID   int    `json:"id"`
 	Tipo string `json:"type"`
 	Info struct {
-		Estado string            `json:"state"`
-		Props  map[string]any    `json:"props"`
+		Estado string         `json:"state"`
+		Props  map[string]any `json:"props"`
 	} `json:"info"`
 }
 

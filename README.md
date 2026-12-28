@@ -34,7 +34,7 @@ só troca as mensagens de conexão e o chat.
 | **Chat** | Botão de balão no topo da sala. Quem entra depois vê as últimas 200 mensagens. Fica só na memória do programa de quem hospeda: some quando ele fecha. |
 | **Silenciar cada tela** | Em cada tela recebida: botão de som (silenciar/ativar) e volume. Só muda no seu PC. |
 | **Várias telas por pessoa** | Dá para enviar até 4 coisas ao mesmo tempo (telas, janelas, músicas). Cada uma aparece separada para os amigos e tem o próprio botão de parar, qualidade e som em “Você está enviando”. |
-| **Salas fixas** | Sala com código que não muda, que continua existindo vazia e sobrevive a fechar o programa ou reiniciar o PC (fica em `salas.json`). |
+| **Salas fixas** | Sala com código que não muda, que continua existindo vazia e sobrevive a reiniciar o PC (fica em `salas.json`). Fechar a janela não fecha a sala: o programa fica ligado com um ícone perto do relógio. |
 | **Perfil sem conta** | Nome, cor e foto. O aparelho gera um identificador próprio e guarda tudo localmente. |
 
 ## Como usar
@@ -58,8 +58,8 @@ No topo da tela inicial aparece se as salas deste PC estão abertas para os amig
 - A parte do endereço depende de como você abriu as salas:
   - **Rede local**: fixa (IP do PC + porta 8790). O código inteiro não muda.
   - **Internet**: `gn-<identidade do PC>-<SALA>`. **Não muda nunca**, nem reabrindo o programa. A identidade fica em
-    `~/.config/go-nate/chave-salas.json` (perdeu o arquivo, mudam os códigos). Quem hospeda precisa estar com o Go Nate
-    aberto; ao abrir, as salas permanentes voltam a ficar acessíveis sozinhas (a menos que você tenha clicado em **Parar**).
+    `~/.config/go-nate/chave-salas.json` (perdeu o arquivo, mudam os códigos). O PC de quem hospeda precisa estar
+    ligado, com o Go Nate aberto (pode ser só o ícone); ao abrir, as salas permanentes voltam a ficar acessíveis sozinhas (a menos que você tenha clicado em **Parar**).
     Todos precisam da versão 3.3 ou mais nova.
 
 ### Tema de Natal
@@ -77,6 +77,8 @@ Tabler Icons (MIT), pelo catálogo VIU.
   salas (lá também se desbloqueia). Removido precisa pedir de novo; bloqueado nem consegue pedir.
 - Cada PC prova quem é assinando um desafio com a própria chave (`acesso.go`); copiar nome, foto ou identificador não
   adianta. Quem apagar os dados do programa vira um PC novo: volta a precisar de aprovação na sala permanente.
+- **Adm**: quem hospeda pode dar adm (o escudo ao lado do nome, ou em **Quem pode entrar**) a quem já foi aceito numa sala permanente. O adm vê os
+  pedidos quando está na sala e só pode **aceitar** ou **recusar**; remover, bloquear e escolher adms continua com quem hospeda.
 - As decisões ficam em `salas.json`. O modo `-servidor` não tem janela para aceitar: aceite antes pelo programa.
 
 ### Como as pessoas se encontram (MQTT, sem conta)

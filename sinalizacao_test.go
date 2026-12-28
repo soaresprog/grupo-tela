@@ -100,7 +100,7 @@ func TestSinalSalaFixaSobreviveReinicio(t *testing.T) {
 		t.Fatal("a sala temporária não deveria ser gravada")
 	}
 	// e alguém já aceito entra na sala fixa vazia pelo código de sempre
-	s2.salas["POE2"].Acessos[chaveDe("aparelho-ana-1234").id] = acesso{"Ana", acessoLiberado, 1}
+	s2.salas["POE2"].Acessos[chaveDe("aparelho-ana-1234").id] = acesso{Nome: "Ana", Estado: acessoLiberado}
 	srv := httptest.NewServer(s2.handler(true))
 	defer srv.Close()
 	a := conectarTeste(t, srv, "POE2", perfil{UID: "aparelho-ana-1234", Nome: "Ana", Cor: "#59d499"})

@@ -53,7 +53,8 @@ type app struct {
 	atual      *atualizador
 	enc        *encontro // nil = sem código permanente (chave ilegível)
 	rede       *redeMQTT
-	anf        *anfitriao // nil = só pelo túnel
+	anf        *anfitriao    // nil = só pelo túnel
+	plano      *segundoPlano // nil = sem janela
 
 	expMu sync.Mutex // um abrir/fechar de cada vez (senão sobem dois túneis)
 
@@ -334,7 +335,7 @@ func (a *app) api(w http.ResponseWriter, r *http.Request, hostUI string) {
 			"hospedagem": a.estadoHospedagem(), "salas": a.sinal.listar(),
 			"local":          "ws://" + a.enderecoSn + "/ws",
 			"temCloudflared": acharCloudflared() != "", "pessoas": a.sinal.quantos(),
-			"atualizacao": a.atual.resumo()})
+			"atualizacao": a.atual.resumo(), "ficaAberto": a.plano != nil && a.ficar()})
 	case "/api/atualizacao":
 		responderJSON(w, 200, a.atual.resumo())
 	case "/api/verificar":
@@ -355,23 +356,39 @@ func (a *app) api(w http.ResponseWriter, r *http.Request, hostUI string) {
 	case "/api/config":
 		if r.Method == "POST" {
 			var pedido struct {
-				Captura string `json:"captura"`
+				Captura    string `json:"captura"`
+				FecharTudo *bool  `json:"fecharTudo"`
 			}
 			lerJSON(r, &pedido)
-			if !metodoValido(pedido.Captura) {
+			if pedido.FecharTudo == nil && !metodoValido(pedido.Captura) {
 				responderJSON(w, 400, map[string]any{"erro": "método de captura desconhecido"})
 				return
 			}
 			c := carregarConfig()
-			c.Captura = pedido.Captura
+			if pedido.FecharTudo != nil {
+				c.FecharTudo = *pedido.FecharTudo
+			} else {
+				c.Captura = pedido.Captura
+			}
 			if err := salvarConfig(c); err != nil {
 				responderJSON(w, 500, map[string]any{"erro": "não consegui salvar: " + err.Error()})
 				return
 			}
 		}
 		c := carregarConfig()
-		responderJSON(w, 200, map[string]any{"captura": c.Captura, "capturaEmUso": capturaUsada,
+		responderJSON(w, 200, map[string]any{"captura": c.Captura, "capturaEmUso": capturaUsada, "fecharTudo": c.FecharTudo,
 			"metodos": metodosCaptura(), "precisaReabrir": c.Captura != capturaUsada})
+	case "/api/mostrar": // o programa foi aberto de novo
+		aberta := a.plano == nil || a.plano.aberta.Load()
+		if !aberta {
+			a.plano.mostrar()
+		}
+		responderJSON(w, 200, map[string]any{"goNate": true, "aberta": aberta})
+	case "/api/encerrar":
+		responderJSON(w, 200, map[string]any{"ok": true})
+		if a.plano != nil {
+			time.AfterFunc(300*time.Millisecond, a.plano.encerrar) // deixa a resposta chegar
+		}
 	case "/api/reiniciar":
 		responderJSON(w, 200, map[string]any{"ok": true})
 		pedirReinicio()
@@ -428,6 +445,15 @@ func (a *app) api(w http.ResponseWriter, r *http.Request, hostUI string) {
 	}
 }
 
+func (a *app) verificarVersao() {
+	if os.Getenv("GN_SEM_ATUALIZACAO") == "1" {
+		return
+	}
+	ctx, cancelar := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancelar()
+	a.atual.verificar(ctx)
+}
+
 func configurarLog() {
 	f, err := os.OpenFile(filepath.Join(pastaDados(), "go-nate.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 	if err == nil {
@@ -448,12 +474,24 @@ func main() {
 	comTunel := flag.Bool("tunel", false, "com -servidor: abre também o túnel da Cloudflare (internet)")
 	arqSalas := flag.String("salas", filepath.Join(pastaConfig(), "salas.json"), "arquivo onde ficam as salas fixas")
 	reiniciadoDe := flag.Int("reiniciado-de", 0, "uso interno: PID do processo anterior (ao reabrir depois de atualizar)")
+	janelaDe := flag.String("janela-de", "", "uso interno: só abre a janela neste endereço")
 	flag.Parse()
 	if *mostrarVersao {
 		fmt.Println("Go Nate", Versao)
 		return
 	}
+	if *janelaDe != "" {
+		if err := abrirJanelaDireta(*janelaDe, carregarConfig().Captura); err != nil {
+			avisarErro(err.Error())
+			os.Exit(1)
+		}
+		return
+	}
 	aguardarProcessoAnterior(*reiniciadoDe)
+	comJanela := !*semJanela && !*servidor
+	if comJanela && chamarAberta() {
+		return
+	}
 	configurarLog()
 	prepararProcesso()
 	exe := caminhoExecutavel()
@@ -483,14 +521,14 @@ func main() {
 		a.sinal.fixo, a.sinal.dono = prefixoCodigo+a.enc.id, a.enc.id
 		a.anf = novoAnfitriao(a.rede, a.enc, "")
 	}
+	if comJanela {
+		a.plano = novoSegundoPlano()
+		a.sinal.aoPedir = a.pediuEntrada
+	}
 	if *servidor || os.Getenv("GN_SEM_ATUALIZACAO") == "1" {
 		a.atual.mudar("desligada", "")
 	} else {
-		go func() { // em segundo plano; sem internet fica quieto
-			ctx, cancelar := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancelar()
-			a.atual.verificar(ctx)
-		}()
+		go a.verificarVersao() // sem internet fica quieto
 	}
 
 	// servidor de sinalização (só 127.0.0.1; o túnel repassa para cá)
@@ -552,10 +590,9 @@ func main() {
 		fmt.Println(url)
 		select {}
 	}
-	if err := abrirJanela(url, capturaUsada); err != nil {
-		log.Printf("janela: %v", err)
-		avisarErro(err.Error())
-	}
+	gravarInstancia(instancia{"http://" + hostUI, a.token})
+	a.rodarJanelas(url)
+	os.Remove(arquivoInstancia())
 	a.pararHospedagem()
 	if pedidoReinicio.Load() {
 		log.Printf("reabrindo o programa")
